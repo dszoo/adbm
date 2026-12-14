@@ -1075,7 +1075,7 @@ function renderSaved() {
 }
 
 async function renameSaved(w) {
-  const name = prompt('给这台设备起个名字（留空则显示 IP:端口）', w.label || '')
+  const name = await askText('给这台设备起个名字', '留空则显示 IP:端口', w.label || '')
   if (name == null) return
   const r = await api.wireless.label(w.id, { label: name.trim() })
   if (!r.ok) return toast('改名失败：' + r.error, 'error')
@@ -1085,7 +1085,7 @@ async function renameSaved(w) {
 }
 
 async function setGroup(w) {
-  const g = prompt('分组名（例如：测试机组 / 我的手机，留空清除）', w.group || '')
+  const g = await askText('分组名', '例如：测试机组 / 我的手机，留空清除', w.group || '')
   if (g == null) return
   const r = await api.wireless.label(w.id, { group: g.trim() })
   if (!r.ok) return toast('设置分组失败：' + r.error, 'error')
@@ -1737,6 +1737,78 @@ async function installTo(serial, paths) {
   return results
 }
 
+// ------------------------------------------------------------ 输入框弹窗（替代 window.prompt）
+
+// Electron 里 window.prompt 不可用（调用直接抛异常），重命名/新建目录/别名一律走这个弹窗
+let askResolve = null
+
+function askText(title, sub, defVal) {
+  const mask = $('#askMask')
+  const box = $('#askBox')
+  const input = $('#askInput')
+  $('#askTitle').textContent = title || '输入'
+  const subEl = $('#askSub')
+  subEl.textContent = sub || ''
+  subEl.classList.toggle('hidden', !sub)
+  input.value = defVal == null ? '' : String(defVal)
+  mask.classList.remove('hidden')
+  box.classList.remove('hidden')
+  setTimeout(() => {
+    input.focus()
+    input.select()
+  }, 0)
+  return new Promise((resolve) => {
+    askResolve = resolve
+  })
+}
+
+function closeAsk(val) {
+  const done = askResolve
+  askResolve = null
+  $('#askMask').classList.add('hidden')
+  $('#askBox').classList.add('hidden')
+  if (done) done(val)
+}
+
+function bindAsk() {
+  $('#askOk').addEventListener('click', () => closeAsk($('#askInput').value))
+  $('#askCancel').addEventListener('click', () => closeAsk(null))
+  $('#askMask').addEventListener('click', () => closeAsk(null))
+  $('#askInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeAsk($('#askInput').value)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeAsk(null)
+    }
+  })
+}
+
+// ------------------------------------------------------------ 记录栏拖到手机栏
+
+// 自定义 MIME：本机列表里拖起来的行（不是系统文件，dataTransfer.files 是空的）
+const LF_MIME = 'application/x-adbtool-local'
+
+function hasLocalDrag(e) {
+  const dt = e && e.dataTransfer
+  if (!dt) return false
+  return Array.from(dt.types || []).includes(LF_MIME)
+}
+
+function droppedLocalPaths(e) {
+  try {
+    const raw = e.dataTransfer.getData(LF_MIME)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr.filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
+
 function bindFileDrop() {
   const hint = $('#dropHint')
   let depth = 0
@@ -1894,8 +1966,9 @@ function renderFs() {
   updateFsInfo()
 }
 
-async function fsLoad(p) {
+async function fsLoad(p, opts = {}) {
   const target = p || state.fs.path || '/sdcard'
+  const keepSel = opts.keepSel ? new Set(state.fs.sel) : null
   state.fs.path = target
   state.fs.sel.clear()
   state.fs.error = ''
@@ -1918,6 +1991,11 @@ async function fsLoad(p) {
   } else {
     state.fs.path = r.data.path
     state.fs.entries = r.data.entries || []
+    // 自动刷新（上传完成后）保留原来的勾选，只有确实还在的项才恢复
+    if (keepSel && keepSel.size) {
+      const names = new Set(state.fs.entries.map((e) => e.name))
+      for (const n of keepSel) if (names.has(n)) state.fs.sel.add(n)
+    }
   }
   renderFs()
 }
@@ -1990,7 +2068,9 @@ function renderLf() {
         const glyph = { dir: 'D', apk: 'A', img: 'P', zip: 'Z' }[kind] || 'F'
         const cls = `fs-row lf-row${e.dir ? ' is-dir' : ''}${state.lf.sel.has(e.name) ? ' picked' : ''}`
         return (
-          `<div class="${cls}" data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(e.mtime || '')}">` +
+          `<div class="${cls}" draggable="true" data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(
+            e.mtime || ''
+          )}\n（可拖到右侧手机栏上传）">` +
           `<span class="fs-ico ${kind}">${glyph}</span>` +
           `<span class="fs-name">${esc(e.name)}${e.dir ? '\\' : ''}</span>` +
           `<span class="fs-size">${e.dir ? '—' : fmtSize(e.size)}</span>` +
@@ -2096,14 +2176,16 @@ function renderXf() {
     })
 }
 
-async function xfPushToDevice(paths) {
+async function xfPushToDevice(paths, targetDir) {
   const d = requireOnline()
   if (!d) return
   const list = (paths || lfSelPaths()).filter(Boolean)
   if (!list.length) return toast('先在本机栏里点选要上传的文件', 'error')
-  const r = await api.xf.push(d.serial, list, state.fs.path)
+  const dir = targetDir || state.fs.path
+  if (!dir) return toast('手机栏还没有定位到目录', 'error')
+  const r = await api.xf.push(d.serial, list, dir)
   if (!r.ok) return toast('上传失败：' + r.error, 'error')
-  toast(`已加入上传队列：${list.length} 个 → ${state.fs.path}`, 'success')
+  toast(`已加入上传队列：${list.length} 个 → ${dir}`, 'success')
 }
 
 async function xfPullFromDevice(items, localDir) {
@@ -2124,6 +2206,48 @@ async function xfPullFromDevice(items, localDir) {
     lfLoad(r.data.dir)
   }
   toast(`已加入下载队列：${list.length} 个 → ${r.data.dir}`, 'success')
+}
+
+// ------------------------------------------------ 传完之后自动刷新列表
+
+// 上传结束刷新手机栏，下载结束刷新本机栏；短时间多个任务收尾只刷一次
+let fsReloadTimer = null
+let lfReloadTimer = null
+const xfSeenState = new Map()
+let xfSeeded = false // 首次拉队列只是登记历史任务，别把旧任务当「刚完成」
+
+function scheduleFsReload(ms = 600) {
+  if (fsReloadTimer) clearTimeout(fsReloadTimer)
+  fsReloadTimer = setTimeout(() => {
+    fsReloadTimer = null
+    if (state.current) fsLoad(state.fs.path, { keepSel: true })
+  }, ms)
+}
+
+function scheduleLfReload(ms = 600) {
+  if (lfReloadTimer) clearTimeout(lfReloadTimer)
+  lfReloadTimer = setTimeout(() => {
+    lfReloadTimer = null
+    if (state.lf.path) lfLoad(state.lf.path)
+  }, ms)
+}
+
+/** 从队列更新里挑出「刚刚结束」的任务，决定刷新哪一栏 */
+function xfWatchSettle(tasks) {
+  let pushed = false
+  let pulled = false
+  for (const t of tasks || []) {
+    const prev = xfSeenState.get(t.id)
+    xfSeenState.set(t.id, t.state)
+    if (prev === t.state) continue
+    if (t.state !== 'done' && t.state !== 'error') continue
+    // 小文件可能在第一次收到队列更新时就已经是 done，所以「没见过的新任务」也算刚完成
+    if (prev === undefined && !xfSeeded) continue
+    if (t.kind === 'push') pushed = true
+    else if (t.kind === 'pull') pulled = true
+  }
+  if (pushed) scheduleFsReload()
+  if (pulled) scheduleLfReload()
 }
 
 // ------------------------------------------------ 文件信息 / du / 本机辅助
@@ -2171,7 +2295,7 @@ async function fsDu(ent) {
 }
 
 async function lfNewDir() {
-  const name = (prompt('新建文件夹名称', '新建文件夹') || '').trim()
+  const name = ((await askText('新建文件夹', state.lf.path || '', '新建文件夹')) || '').trim()
   if (!name) return
   const r = await api.lf.mkdir(lfJoin(state.lf.path, name))
   if (!r.ok) return toast('新建失败：' + r.error, 'error')
@@ -2192,7 +2316,8 @@ async function lfUploadDir(dir) {
   return xfPushToDevice(files)
 }
 
-async function fsNewDir() {  const name = (prompt('新建文件夹名称', '新建文件夹') || '').trim()
+async function fsNewDir() {
+  const name = ((await askText('新建文件夹', state.fs.path || '', '新建文件夹')) || '').trim()
   if (!name) return
   const r = await api.fs.mkdir(state.current, fsJoin(state.fs.path, name))
   if (!r.ok) return toast('新建失败：' + r.error, 'error')
@@ -2204,7 +2329,7 @@ async function fsRenameSel() {
   const items = fsSelItems()
   if (items.length !== 1) return toast('请只点选一个项目再重命名', 'error')
   const it = items[0]
-  const name = (prompt('重命名为', it.name) || '').trim()
+  const name = ((await askText('重命名', it.path, it.name)) || '').trim()
   if (!name || name === it.name) return
   const r = await api.fs.rename(state.current, it.path, fsJoin(state.fs.path, name))
   if (!r.ok) return toast('重命名失败：' + r.error, 'error')
@@ -2407,6 +2532,26 @@ function bindFs() {
     ])
   })
 
+  // 从本机栏把行拖出去（拖到右侧手机栏 = 上传到那个目录）
+  lfBox.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row || !e.dataTransfer) return
+    const ent = state.lf.entries.find((x) => x.name === row.dataset.name)
+    if (!ent) return
+    // 拖动的是多选里的某一项 → 整批一起走
+    const picked = state.lf.sel.has(ent.name) ? state.lf.entries.filter((x) => state.lf.sel.has(x.name)) : [ent]
+    const paths = picked.map((x) => lfJoin(state.lf.path, x.name))
+    e.dataTransfer.effectAllowed = 'copy'
+    e.dataTransfer.setData(LF_MIME, JSON.stringify(paths))
+    e.dataTransfer.setData('text/plain', paths.join('\n'))
+    row.classList.add('dragging')
+  })
+  lfBox.addEventListener('dragend', () => {
+    $$('#lfList .fs-row').forEach((el) => el.classList.remove('dragging'))
+    $('#fsList').classList.remove('drag-over')
+    $$('#fsList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+  })
+
   // 传输队列
   $('#xfToggle').addEventListener('click', () => {
     const bar = $('#xfBar')
@@ -2420,43 +2565,74 @@ function bindFs() {
     api.xf.onUpdate((list) => {
       state.xf = list || []
       renderXf()
+      xfWatchSettle(state.xf)
     })
     api.xf.list().then((r) => {
       if (r.ok) {
         state.xf = r.data || []
         renderXf()
+        // 只登记初始状态，不触发刷新
+        for (const t of state.xf) xfSeenState.set(t.id, t.state)
+        xfSeeded = true
       }
     })
   }
 
-  // 本机文件拖进列表 = 上传到当前目录
+  // 拖进来上传：支持「本机栏的行」和「系统文件」两种来源；
+  // 落在某个目录行上 = 传到那个子目录，落在空白处 = 传到当前目录
   let depth = 0
+  const dropDirOf = (target) => {
+    const row = target && target.closest ? target.closest('#fsList .fs-row') : null
+    if (row) {
+      const ent = state.fs.entries.find((x) => x.name === row.dataset.name)
+      if (ent && ent.dir) return ent.path
+    }
+    return state.fs.path
+  }
+  const markRow = (target) => {
+    const row = target && target.closest ? target.closest('#fsList .fs-row') : null
+    const ent = row ? state.fs.entries.find((x) => x.name === row.dataset.name) : null
+    $$('#fsList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    if (row && ent && ent.dir) row.classList.add('drop-on')
+  }
+  const acceptsDrag = (e) => dropHasFiles(e) || hasLocalDrag(e)
+
   list.addEventListener('dragenter', (e) => {
-    if (!dropHasFiles(e)) return
+    if (!acceptsDrag(e)) return
     e.preventDefault()
     e.stopPropagation()
     depth++
     list.classList.add('drag-over')
   })
   list.addEventListener('dragover', (e) => {
-    if (!dropHasFiles(e)) return
+    if (!acceptsDrag(e)) return
     e.preventDefault()
     e.stopPropagation()
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    list.classList.add('drag-over')
+    markRow(e.target)
   })
-  list.addEventListener('dragleave', () => {
+  list.addEventListener('dragleave', (e) => {
+    if (!acceptsDrag(e)) return
     depth = Math.max(0, depth - 1)
-    if (!depth) list.classList.remove('drag-over')
+    if (!depth) {
+      list.classList.remove('drag-over')
+      $$('#fsList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    }
   })
   list.addEventListener('drop', (e) => {
-    if (!dropHasFiles(e)) return
+    if (!acceptsDrag(e)) return
     e.preventDefault()
     e.stopPropagation()
     depth = 0
     list.classList.remove('drag-over')
+    $$('#fsList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    const targetDir = dropDirOf(e.target)
+    const fromLocal = droppedLocalPaths(e)
+    if (fromLocal.length) return xfPushToDevice(fromLocal, targetDir)
     const paths = pathsFromFileList(e.dataTransfer.files)
     if (!paths.length) return
-    fsUpload(paths)
+    xfPushToDevice(paths, targetDir)
   })
 }
 
@@ -4777,6 +4953,7 @@ function bindUI() {
   // 拖拽 APK 安装 + 应用详情抽屉
   bindFileDrop()
   bindFs()
+  bindAsk()
   bindPerf()
   $('#drawerClose').addEventListener('click', closeDrawer)
   $('#drawerMask').addEventListener('click', closeDrawer)

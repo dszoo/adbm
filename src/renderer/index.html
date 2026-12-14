@@ -260,7 +260,7 @@
                     <label class="mini-toggle" title="以 . 开头的隐藏文件/目录">
                       <input type="checkbox" id="fsHidden" /><span>隐藏项</span>
                     </label>
-                    <span class="dim" id="fsTip">双击进入 · 右键管理 · 拖本机文件到列表上传</span>
+                    <span class="dim" id="fsTip">双击进入 · 右键管理 · 可从左侧拖入文件</span>
                   </div>
                   <div id="fsList" class="fs-list">
                     <div class="empty-mini">选择设备后加载…</div>
@@ -659,6 +659,18 @@
       <div class="drawer-body" id="utilBody"></div>
       <div class="drawer-foot" id="utilFoot"></div>
     </aside>
+
+    <!-- 通用输入框：Electron 不支持 window.prompt，重命名 / 新建目录 / 别名都走这里 -->
+    <div id="askMask" class="ask-mask hidden"></div>
+    <div id="askBox" class="ask-box hidden" role="dialog" aria-modal="true">
+      <div class="ask-title" id="askTitle">输入</div>
+      <div class="ask-sub hidden" id="askSub"></div>
+      <input type="text" id="askInput" class="ask-input" spellcheck="false" autocomplete="off" />
+      <div class="ask-foot">
+        <button class="btn ghost" id="askCancel" type="button">取消</button>
+        <button class="btn primary" id="askOk" type="button">确定</button>
+      </div>
+    </div>
 
     <!-- 拖拽 APK 提示 -->
     <div id="dropHint" class="drop-hint hidden">

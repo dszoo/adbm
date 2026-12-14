@@ -263,14 +263,17 @@ function register(win) {
 
   handle('xf:push', async (_e, serial, locals, remoteDir) => {
     const ids = []
+    const dir = String(remoteDir || '/sdcard').replace(/\/+$/, '') || '/sdcard'
     for (const f of locals || []) {
+      const name = path.basename(String(f))
       ids.push(
         transfer.add({
           kind: 'push',
           serial,
           local: f,
-          remote: remoteDir,
-          name: path.basename(f),
+          // 明确给出「目录/文件名」：只把目录交给 adb push 时，设备端偶尔会把长文件名截断（扩展名一起丢掉）
+          remote: dir + '/' + name,
+          name,
           size: transfer.localSize(f)
         })
       )

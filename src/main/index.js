@@ -213,6 +213,7 @@ app.whenReady().then(async () => {
   if (process.env.ADBTOOL_SMOKE === '1') runSmoke()
   if (process.env.ADBTOOL_SELFTEST === '1') runSelfTest()
   if (process.env.ADBTOOL_EMUCHECK === '1') runEmuCheck()
+  if (process.env.ADBTOOL_FSCHECK === '1') runFsCheck()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -550,6 +551,141 @@ async function runEmuCheck() {
     say('EMU_DONE', 'ok')
   } catch (e) {
     say('EMU_ERR', (e && e.message) || String(e))
+  }
+  await sleep(300)
+  app.quit()
+}
+
+// ------------------------------------------------------------ 文件页自检（ADBTOOL_FSCHECK=1）
+// 只验文件页：上传后自动刷新、上传文件名不丢扩展名、本机栏拖到手机栏上传、重命名弹窗，约 30 秒
+async function runFsCheck() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const logFile = path.join(app.getPath('temp'), 'adbtool-fscheck.log')
+  try {
+    fs.writeFileSync(logFile, '')
+  } catch {
+    /* ignore */
+  }
+  const say = (k, v) => {
+    const line = k + '=' + (typeof v === 'string' ? v : JSON.stringify(v))
+    try {
+      fs.appendFileSync(logFile, line + '\n')
+    } catch {
+      /* ignore */
+    }
+    try {
+      console.log(line)
+    } catch {
+      /* ignore */
+    }
+  }
+  const exec = (js) => win.webContents.executeJavaScript(js, true)
+  // 造一个和线上出问题那批同款的超长文件名（原本扩展名就是在这种名字上丢的）
+  const work = path.join(app.getPath('temp'), 'adbtool-fscheck')
+  const remoteDir = '/sdcard/adbtool-fscheck'
+  const longName = 'adb-10ACCM0H81000Q2-sKaKwS__adb-tls-connect__tcp_19990101000000.png'
+  const localFile = path.join(work, longName)
+  try {
+    fs.mkdirSync(work, { recursive: true })
+    fs.writeFileSync(localFile, Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(1024, 7)]))
+  } catch {
+    /* ignore */
+  }
+  try {
+    await sleep(2800)
+    await win.showInactive()
+    await exec("switchTab('files')")
+    await sleep(1200)
+    const dev = await exec('state.current')
+    say('FS_DEVICE', dev || 'none')
+    if (!dev) {
+      say('FS_DONE', 'no-device')
+      await sleep(200)
+      return app.quit()
+    }
+    // 干净的目标目录
+    await exec(`api.fs.mkdir(state.current, ${JSON.stringify(remoteDir)})`)
+    await exec(`fsLoad(${JSON.stringify(remoteDir)})`)
+    await sleep(900)
+    say('FS_BEFORE', await exec("state.fs.entries.map(e=>e.name)"))
+
+    // 1) 上传 → 自动刷新手机栏；2) 落盘名字保留扩展名
+    await exec(`xfPushToDevice([${JSON.stringify(localFile)}], ${JSON.stringify(remoteDir)})`)
+    let listed = null
+    for (let i = 0; i < 25; i++) {
+      await sleep(1000)
+      listed = await exec("({names: state.fs.entries.map(e=>e.name), q: state.xf.map(t=>t.state).join(',')})")
+      if (listed.names.length) break
+    }
+    say('FS_AFTER_PUSH', listed)
+    say('FS_NAME_OK', !!(listed && listed.names.includes(longName)))
+    const onDev = await adb.run(['-s', dev, 'shell', 'ls', remoteDir])
+    say('FS_DEVICE_LS', ((onDev.stdout || '') + (onDev.stderr || '')).trim())
+
+    // 3) 重命名：弹窗出现 → 输入新名 → 确定 → 列表刷新
+    await exec(
+      "(function(){const row=document.querySelector('#fsList .fs-row');if(!row)return 'no-row';row.click();return row.dataset.name})()"
+    )
+    // 不要 await：fsRenameSel 要等弹窗确定才 resolve，await 会把自检卡死
+    await exec("(function(){ fsRenameSel(); return 'started' })()")
+    await sleep(400)
+    say('FS_ASK_OPEN', await exec("!document.querySelector('#askBox').classList.contains('hidden')"))
+    const renamed = longName.replace('.png', '-rn.png')
+    await exec(`document.querySelector('#askInput').value=${JSON.stringify(renamed)};document.querySelector('#askOk').click()`)
+    let after = null
+    for (let i = 0; i < 12; i++) {
+      await sleep(1000)
+      after = await exec('state.fs.entries.map(e=>e.name)')
+      if (after.includes(renamed)) break
+    }
+    say('FS_RENAME_RESULT', after)
+    say('FS_RENAME_OK', Array.isArray(after) && after.includes(renamed))
+
+    // 4) 本机栏行拖到手机栏 = 上传（合成 dragstart / drop 事件，走真实监听器）
+    //    4a 落在空白处 → 当前目录；4b 落在某个目录行上 → 那个子目录
+    await exec(`api.fs.mkdir(state.current, ${JSON.stringify(remoteDir + '/sub')})`)
+    await exec(`fsLoad(${JSON.stringify(remoteDir)})`)
+    await sleep(900)
+    const dragOut = await exec(
+      `(function(){
+        const box = document.querySelector('#lfList')
+        box.innerHTML = '<div class="fs-row lf-row" draggable="true" data-name="drag-测试.png">' +
+          '<span class="fs-ico">F</span><span class="fs-name">drag-测试.png</span><span class="fs-size">1 KB</span><span class="fs-time"></span></div>'
+        state.lf.path = ${JSON.stringify(work)}
+        state.lf.entries = [{ name: 'drag-测试.png', dir: false, size: 1000, mtime: '' }]
+        const row = box.querySelector('.fs-row')
+        const drag = (target) => {
+          const dt = new DataTransfer()
+          row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
+          const payload = dt.getData('${'application/x-adbtool-local'}')
+          target.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }))
+          target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }))
+          target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+          return payload
+        }
+        const list = document.querySelector('#fsList')
+        const payload1 = drag(list)
+        const subRow = Array.from(list.querySelectorAll('.fs-row')).find((el) => el.dataset.name === 'sub')
+        const payload2 = subRow ? drag(subRow) : 'no-sub-row'
+        return { payload1: payload1, payload2: payload2, subFound: !!subRow }
+      })()`
+    )
+    say('FS_DRAG', dragOut)
+    await sleep(800)
+    const pendingXf = await exec('api.xf.list()')
+    const xfList = pendingXf && Array.isArray(pendingXf.data) ? pendingXf.data : []
+    say(
+      'FS_DRAG_QUEUE',
+      xfList.slice(-2).map((t) => ({ kind: t.kind, name: t.name, remote: t.remote, state: t.state }))
+    )
+    await sleep(1500)
+    const shotPng = await win.webContents.capturePage()
+    const shotPath = path.join(app.getPath('temp'), 'adbtool-st-fs.png')
+    fs.writeFileSync(shotPath, shotPng.toPNG())
+    say('FS_SHOT', shotPath)
+    say('FS_DONE', 'ok')
+  } catch (e) {
+    say('FS_ERR', (e && e.message) || String(e))
   }
   await sleep(300)
   app.quit()

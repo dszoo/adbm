@@ -1117,9 +1117,18 @@ async function pullItems(serial, items, localDir) {
 
 async function pushFiles(serial, locals, remoteDir) {
   if (!locals.length) return { ok: false, message: '没有要上传的文件' }
-  const r = await run(['-s', serial, 'push', ...locals, remoteDir], { timeout: 1800000 })
-  const msg = ((r.stdout || '') + (r.stderr || '')).trim()
-  return { ok: r.ok && !/error:|failed/i.test(msg), message: msg }
+  // 逐个给全路径：只给目录时，设备端对长文件名会截断（连扩展名一起丢）
+  const dir = String(remoteDir || '/sdcard').replace(/\/+$/, '') || '/sdcard'
+  const outs = []
+  let ok = true
+  for (const f of locals) {
+    const target = dir + '/' + path.basename(String(f))
+    const r = await run(['-s', serial, 'push', f, target], { timeout: 1800000 })
+    const msg = ((r.stdout || '') + (r.stderr || '')).trim()
+    if (!(r.ok && !/error:|failed/i.test(msg))) ok = false
+    outs.push(msg)
+  }
+  return { ok, message: outs.filter(Boolean).join('\n') }
 }
 
 /** 单个远端文件大小（字节），读不到返回 0 */
