@@ -34,7 +34,9 @@ function init(opts = {}) {
 function findAapt() {
   const cands = []
   if (process.env.AAPT2) cands.push(process.env.AAPT2)
-  // 随包携带
+  // 打包后随包携带（extraResources，asar 里的 exe 不能直接执行）
+  if (process.resourcesPath) cands.push(path.join(process.resourcesPath, 'aapt2', 'aapt2.exe'))
+  // 源码运行时随包携带
   cands.push(path.join(__dirname, '..', '..', 'resources', 'aapt2', 'aapt2.exe'))
   // 本机 Android SDK
   for (const root of [process.env.ANDROID_SDK_ROOT, process.env.ANDROID_HOME, 'D:\\Env\\Windows\\android\\sdk']) {

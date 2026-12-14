@@ -1,0 +1,98 @@
+name: Release Windows Installer
+
+# 触发方式
+# 1) 推 tag（推荐）：git tag v0.4.0 && git push origin v0.4.0  → 自动打包 + 建 Release
+# 2) 手动：Actions 页面点 Run workflow，只产出构建产物（不建 Release）
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 打包 Windows 安装包
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # 没买代码签名证书，明确关掉自动发现，避免 electron-builder 因找不到证书报错
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+    steps:
+      - name: 拉取源码
+        uses: actions/checkout@v4
+
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 同步版本号
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(node -p "require('./package.json').version")"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          npm pkg set version="$V"
+          echo "本次打包版本：$V"
+
+      - name: 语法检查
+        shell: bash
+        run: |
+          for f in src/main/*.js src/preload/*.js src/renderer/app.js scripts/*.js; do
+            node --check "$f"
+          done
+
+      - name: 打包（NSIS 安装包 + 便携版）
+        run: npm run dist
+
+      - name: 检查产物
+        shell: bash
+        run: |
+          ls -lh dist
+          # 安装包和绿色版都必须产出，缺一个就失败
+          test -n "$(ls dist/*[0-9]-x64.exe 2>/dev/null)" || { echo "缺少 NSIS 安装包"; exit 1; }
+          test -n "$(ls dist/*绿色版*.exe 2>/dev/null)" || { echo "缺少便携版"; exit 1; }
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: adb-manager-windows-${{ steps.ver.outputs.version }}
+          path: |
+            dist/*.exe
+            dist/*.yml
+            dist/*.blockmap
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 创建 / 更新 Release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.exe dist/*.yml --clobber
+          else
+            # 先建成 draft，确认安装包能装再手动 Publish
+            gh release create "$TAG" dist/*.exe dist/*.yml \
+              --title "ADB 手机管家 $TAG" \
+              --generate-notes \
+              --draft
+          fi
