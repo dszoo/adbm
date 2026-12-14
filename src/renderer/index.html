@@ -17,7 +17,7 @@
           <div class="logo">A</div>
           <div class="brand-text">
             <div class="brand-name">ADB 手机管家</div>
-            <div class="brand-sub">v0.3.1 · 投屏 · 工具页</div>
+            <div class="brand-sub">v0.3.1 · 模拟器 · 投屏</div>
           </div>
         </div>
 
@@ -115,6 +115,9 @@
           <h2>先连一台手机</h2>
           <p>推荐无线：手机开「无线调试」→ 点上方<b>配对设备</b>输入配对码 → 再点<b>连接</b>。</p>
           <p class="dim">USB 连接的话，插上数据线、手机点「允许 USB 调试」即可自动出现。</p>
+          <div class="main-empty-actions">
+            <button id="btnOpenEmus" class="btn ghost">打开模拟器列表</button>
+          </div>
         </div>
 
         <div id="devicePane" class="device-pane hidden">
@@ -136,6 +139,7 @@
               <button class="tab" data-tab="logcat">Logcat</button>
               <button class="tab" data-tab="term">终端</button>
               <button class="tab" data-tab="tools">工具</button>
+              <button class="tab" data-tab="emus">模拟器</button>
             </nav>
           </header>
 
@@ -596,6 +600,28 @@
                 <span class="prompt">$</span>
                 <input id="termInput" class="input flex1" placeholder="输入 shell 命令，回车执行（如 ls /sdcard）" autocomplete="off" />
                 <button id="btnTermRun" class="btn primary">执行</button>
+              </div>
+            </section>
+
+            <!-- ---------- 模拟器（AVD） ---------- -->
+            <section class="pane" id="pane-emus">
+              <div class="toolbar wrap">
+                <span class="emu-sdk-label">SDK</span>
+                <input id="emuSdk" class="input flex1 mono sm-input" readonly placeholder="还没有选择 Android SDK 根目录" />
+                <button id="emuPickSdk" class="btn ghost">选择目录</button>
+                <button id="emuRefresh" class="btn ghost">重新扫描</button>
+                <button id="emuStopAll" class="btn ghost">全部停止</button>
+              </div>
+              <div class="list-head">
+                <span id="emuCount">—</span>
+                <span id="emuWhere" class="dim"></span>
+                <span class="dim">双击启动 · 右键管理</span>
+              </div>
+              <div id="emuList" class="emu-list">
+                <div class="empty-mini">读取 AVD 列表…</div>
+              </div>
+              <div class="emu-foot dim">
+                列表来自 <code>%USERPROFILE%\.android\avd</code>；启动用的是 SDK 里的 <code>emulator.exe</code>，关掉本工具不影响模拟器继续跑。
               </div>
             </section>
           </div>

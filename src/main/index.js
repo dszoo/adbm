@@ -212,6 +212,7 @@ app.whenReady().then(async () => {
 
   if (process.env.ADBTOOL_SMOKE === '1') runSmoke()
   if (process.env.ADBTOOL_SELFTEST === '1') runSelfTest()
+  if (process.env.ADBTOOL_EMUCHECK === '1') runEmuCheck()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -429,6 +430,64 @@ async function runSelfTest() {
     say('ST_ERR', (e && e.message) || String(e))
   }
   await sleep(400)
+  app.quit()
+}
+
+// ------------------------------------------------------------ 模拟器页自检（ADBTOOL_EMUCHECK=1）
+// 只验「模拟器」标签页：SDK 是否识别、AVD 列表是否渲染、右键菜单项是否齐，约 10 秒
+async function runEmuCheck() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const logFile = path.join(app.getPath('temp'), 'adbtool-emucheck.log')
+  try {
+    fs.writeFileSync(logFile, '')
+  } catch {
+    /* ignore */
+  }
+  const say = (k, v) => {
+    const line = k + '=' + (typeof v === 'string' ? v : JSON.stringify(v))
+    try {
+      fs.appendFileSync(logFile, line + '\n')
+    } catch {
+      /* ignore */
+    }
+    try {
+      console.log(line)
+    } catch {
+      /* ignore */
+    }
+  }
+  const exec = (js) => win.webContents.executeJavaScript(js, true)
+  try {
+    await sleep(2600)
+    await win.showInactive()
+    say('EMU_TABS', await exec("document.querySelectorAll('#tabs .tab').length"))
+    await exec("switchTab('emus')")
+    await sleep(1800)
+    say(
+      'EMU_LIST',
+      await exec(
+        "({ items: document.querySelectorAll('#emuList .emu-item').length, count: document.querySelector('#emuCount').textContent, sdk: document.querySelector('#emuSdk').value, where: document.querySelector('#emuWhere').textContent, running: document.querySelectorAll('#emuList .emu-item.running').length, paneHidden: document.querySelector('#devicePane').classList.contains('hidden'), mainHidden: document.querySelector('#mainEmpty').classList.contains('hidden'), devs: state.devices.length })"
+      )
+    )
+    const menu = await exec(
+      "(function(){const el=document.querySelector('#emuList .emu-item');if(!el)return 'no-item';el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:320,clientY:260}));const m=document.querySelector('.ctx-menu');return m?Array.from(m.querySelectorAll('button')).map(b=>b.textContent+(b.disabled?'(禁用)':'')).join(','):'no-menu'})()"
+    )
+    say('EMU_MENU', menu)
+    await exec("hideMenu()")
+    const wire = await exec(
+      "(function(){const b=document.querySelector('#btnOpenEmus');const c=document.querySelector('#emuList');c.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:600}));const m=document.querySelector('.ctx-menu');return {btn:!!b,items:m?m.querySelectorAll('button').length:0}})()"
+    )
+    say('EMU_PANEL_MENU', wire)
+    await exec("hideMenu()")
+    const img = await win.webContents.capturePage()
+    const shot = path.join(app.getPath('temp'), 'adbtool-st-emus.png')
+    fs.writeFileSync(shot, img.toPNG())
+    say('EMU_SHOT', shot)
+    say('EMU_DONE', 'ok')
+  } catch (e) {
+    say('EMU_ERR', (e && e.message) || String(e))
+  }
+  await sleep(300)
   app.quit()
 }
 

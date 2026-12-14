@@ -65,6 +65,17 @@ const state = {
     level: 'V',
     tag: '',
     pid: ''
+  },
+  tab: 'overview',
+  emu: {
+    avds: [],
+    sdk: '',
+    sdkOk: false,
+    emulatorPath: '',
+    avdHome: '',
+    loading: false,
+    error: '',
+    timer: null
   }
 }
 
@@ -460,6 +471,19 @@ function renderDevices() {
   })
 }
 
+// 没有可用设备时回到空态；只有停在「模拟器」页时留着主区域，方便直接启动模拟器
+function showMainEmpty() {
+  const keepPane = state.tab === 'emus'
+  $('#devicePane').classList.toggle('hidden', !keepPane)
+  $('#mainEmpty').classList.toggle('hidden', keepPane)
+  // 停在模拟器页又没设备时，别让标题栏空着显示「—」
+  if (keepPane && !state.current) {
+    $('#dModel').textContent = '未连接设备'
+    $('#dSerial').textContent = '模拟器管理不需要先连手机'
+    $('#dAvatar').textContent = '·'
+  }
+}
+
 function onDevices(devices) {
   state.devices = devices || []
   // 没手动折过的话，按第一份真实设备快照定一次：有可用设备 → 折叠；一台都没有 → 展开
@@ -478,8 +502,7 @@ function onDevices(devices) {
   if (!state.devices.length) {
     state.current = null
     state.info = null
-    $('#devicePane').classList.add('hidden')
-    $('#mainEmpty').classList.remove('hidden')
+    showMainEmpty()
     return
   }
   // 只在「能用的」里面挑，别把离线幽灵自动选中
@@ -493,8 +516,7 @@ function onDevices(devices) {
 async function selectDevice(serial) {
   if (!serial) {
     state.current = null
-    $('#devicePane').classList.add('hidden')
-    $('#mainEmpty').classList.remove('hidden')
+    showMainEmpty()
     renderDevices()
     return
   }
@@ -4031,9 +4053,306 @@ async function previewRemote(ent) {
   }
 }
 
+// ------------------------------------------------------------ 模拟器（AVD）
+// 选一个 SDK 根目录 → 自动读 %USERPROFILE%\.android\avd 下的 AVD → 双击/右键启动、停止、删掉。
+
+function emuById(name) {
+  return state.emu.avds.find((a) => a.name === name) || null
+}
+
+function emuRes(v, unit) {
+  if (!v) return ''
+  return `${v.width || '?'}×${v.height || '?'}${v.density ? ' @' + v.density + 'dpi' : ''}${unit || ''}`
+}
+
+async function emuLoad(opts = {}) {
+  const silent = !!opts.silent
+  if (state.emu.loading) return
+  state.emu.loading = true
+  if (!silent && !state.emu.avds.length) $('#emuCount').textContent = '读取中…'
+  const r = await api.emu.list()
+  state.emu.loading = false
+  if (!r.ok) {
+    state.emu.error = r.error || '读取失败'
+    state.emu.avds = []
+    renderEmus()
+    if (!silent) toast('读取模拟器列表失败：' + state.emu.error, 'error')
+    return
+  }
+  const d = r.data || {}
+  state.emu.avds = d.avds || []
+  state.emu.sdk = d.sdkPath || ''
+  state.emu.sdkOk = !!d.sdkOk
+  state.emu.emulatorPath = d.emulatorPath || ''
+  state.emu.avdHome = d.avdHome || ''
+  state.emu.error = ''
+  renderEmus()
+  if (!silent) {
+    const ok = state.emu.avds.length
+    toast(ok ? `已发现 ${ok} 个模拟器` : '没找到 AVD：先在上面选择 Android SDK 根目录', ok ? 'success' : 'error')
+  }
+}
+
+// 启动/停止之后模拟器要几十秒才起来，短时间内多刷几次
+function emuKickPoll() {
+  for (let i = 1; i <= 12; i++) {
+    setTimeout(() => {
+      if (state.tab === 'emus' && !state.emu.loading) emuLoad({ silent: true })
+    }, i * 3000)
+  }
+}
+
+function renderEmus() {
+  const box = $('#emuList')
+  if (!box) return
+  const list = state.emu.avds
+  const running = list.filter((a) => a.running).length
+  $('#emuCount').textContent = state.emu.error ? '读取失败：' + state.emu.error : `${list.length} 个模拟器 · ${running} 个运行中`
+  $('#emuWhere').textContent = state.emu.avdHome || ''
+  $('#emuWhere').title = state.emu.avdHome || ''
+  const sdkInput = $('#emuSdk')
+  if (sdkInput) {
+    sdkInput.value = state.emu.sdk || ''
+    sdkInput.title = state.emu.sdk || ''
+  }
+  const stopAll = $('#emuStopAll')
+  if (stopAll) stopAll.disabled = !running
+
+  if (!list.length) {
+    box.innerHTML = state.emu.error
+      ? `<div class="empty-mini">${esc(state.emu.error)}</div>`
+      : `<div class="empty-mini">还没有 AVD<br>先在上方选择 Android SDK 根目录；AVD 本身可用 Android Studio 或 sdkmanager 建</div>`
+    return
+  }
+
+  box.innerHTML = list
+    .map((a) => {
+      const meta = [a.abi, a.width && a.height ? `${a.width}×${a.height}` : '', a.ram ? a.ram + ' MB' : '']
+        .filter(Boolean)
+        .join(' · ')
+      const api = a.api ? `API ${esc(a.api)}` : esc(a.target || '')
+      const tagLine = [api, a.variant ? esc(a.variant) : '', a.playStore ? 'Play 商店' : ''].filter(Boolean).join(' · ')
+      return `<div class="emu-item ${a.running ? 'running' : ''}" data-name="${esc(a.name)}">
+        <div class="davatar" style="background:${colorFor(a.name)}22;color:${colorFor(a.name)}">${esc(letterOf(a.display || a.name))}</div>
+        <div class="emu-main">
+          <div class="dname">${esc(a.display || a.name)}${tagLine ? `<span class="emu-tag">${tagLine}</span>` : ''}</div>
+          <div class="dserial">${esc(a.name)}${meta ? ' · ' + esc(meta) : ''}</div>
+        </div>
+        <span class="dstate ${a.running ? 'st-device' : 'st-offline'}">${a.running ? '运行中' : '未启动'}</span>
+        <span class="emu-serial">${a.serial ? esc(a.serial) : ''}</span>
+        <button class="btn ${a.running ? 'ghost' : 'primary'} sm" data-act="toggle">${a.running ? '停止' : '启动'}</button>
+      </div>`
+    })
+    .join('')
+
+  $$('#emuList .emu-item').forEach((el) => {
+    const name = el.dataset.name
+    el.addEventListener('dblclick', () => {
+      const a = emuById(name)
+      if (a) emuToggle(a)
+    })
+    el.querySelector('[data-act="toggle"]').addEventListener('click', (e) => {
+      e.stopPropagation()
+      const a = emuById(name)
+      if (a) emuToggle(a)
+    })
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      hideMenu()
+      emuRowMenu(e, name)
+    })
+  })
+}
+
+async function emuPickSdk() {
+  const r = await api.emu.pickSdk()
+  if (!r.ok) return toast('选择目录失败：' + r.error, 'error')
+  if (r.data.canceled) return
+  state.emu.sdk = r.data.sdkPath || ''
+  state.emu.emulatorPath = r.data.emulatorPath || ''
+  await emuLoad()
+  toast(state.emu.emulatorPath ? 'SDK 已设定，emulator.exe 就位' : 'SDK 里没找到 emulator.exe，检查一下目录选对没', state.emu.emulatorPath ? 'success' : 'error')
+}
+
+async function emuStart(name, mode) {
+  const a = emuById(name)
+  const r = await api.emu.start(name, mode)
+  if (!r.ok) return toast('启动失败：' + r.error, 'error')
+  const label = (a && (a.display || a.name)) || name
+  toast(`${label} 正在启动，首次开机要几十秒`, 'success')
+  emuKickPoll()
+}
+
+async function emuStop(name) {
+  const a = emuById(name)
+  const r = await api.emu.stop(name)
+  if (!r.ok) return toast('停止失败：' + r.error, 'error')
+  toast(`${(a && a.display) || name} 已停止`, 'success')
+  emuKickPoll()
+}
+
+async function emuRestart(name) {
+  const a = emuById(name)
+  if (!a) return
+  toast('正在重启，先停后起…')
+  const s = await api.emu.stop(name)
+  if (!s.ok) return toast('停止失败：' + s.error, 'error')
+  setTimeout(() => emuStart(name, 'cold'), 1800)
+  emuKickPoll()
+}
+
+function emuToggle(a) {
+  if (a.running) emuStop(a.name)
+  else emuStart(a.name, 'normal')
+}
+
+async function emuRemove(name) {
+  const a = emuById(name)
+  const label = (a && (a.display || a.name)) || name
+  if (!confirm(`删除模拟器「${label}」？\n\n会连同它的磁盘镜像一起删掉，无法恢复。`)) return
+  const r = await api.emu.remove(name)
+  if (!r.ok) return toast('删除失败：' + r.error, 'error')
+  toast(`已删除 ${label}`, 'success')
+  await emuLoad({ silent: true })
+}
+
+async function emuStopAll() {
+  const list = state.emu.avds.filter((a) => a.running)
+  if (!list.length) return toast('没有正在运行的模拟器')
+  if (!confirm(`停止 ${list.length} 个正在运行的模拟器？`)) return
+  let ok = 0
+  for (const a of list) {
+    const r = await api.emu.stop(a.name)
+    if (r.ok) ok++
+  }
+  toast(ok ? `已停止 ${ok} 个` : '停止失败，可在命令日志里看原因', ok ? 'success' : 'error')
+  emuKickPoll()
+}
+
+async function emuDetail(name) {
+  const r = await api.emu.detail(name)
+  if (!r.ok) return toast('读取详情失败：' + r.error, 'error')
+  const d = r.data || {}
+  const rows = [
+    ['显示名', d.display || d.name],
+    ['AVD 名称', d.name],
+    ['系统镜像', d.target || ''],
+    ['API / 变体', [d.api && 'API ' + d.api, d.variant].filter(Boolean).join(' · ')],
+    ['ABI', d.abi],
+    ['屏幕', emuRes(d)],
+    ['内存', d.ram ? d.ram + ' MB' : ''],
+    ['CPU 核数', d.cpuCores || ''],
+    ['设备型号', d.deviceName],
+    ['厂商', d.manufacturer],
+    ['数据分区', d.disk],
+    ['GPU', d.gpu],
+    ['启动方式', d.snapshot && d.snapshot.coldBoot ? '冷启动' : d.snapshot && d.snapshot.fastBoot ? '快速启动' : ''],
+    ['运行实例', d.serial || '未运行'],
+    ['AVD 目录', d.dir]
+  ].filter(([, v]) => v !== '' && v != null)
+  openUtil(
+    d.display || d.name,
+    'AVD 详情',
+    `<div class="kv">${rows
+      .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v mono">${esc(v)}</span></div>`)
+      .join('')}</div>`,
+    `<button class="btn ghost" id="emuDetailReveal">打开 AVD 目录</button>
+     <button class="btn ghost" id="emuDetailConf">复制 config.ini 路径</button>`
+  )
+  $('#emuDetailReveal').addEventListener('click', () => api.emu.reveal(d.name))
+  $('#emuDetailConf').addEventListener('click', () => copyText(d.confPath || d.iniPath, '配置路径已复制'))
+}
+
+function emuLaunchCmd(a) {
+  const exe = state.emu.emulatorPath || 'emulator.exe'
+  return `"${exe}" -avd ${a.name}`
+}
+
+function emuRowMenu(evt, name) {
+  const a = emuById(name)
+  if (!a) return
+  const canStart = state.emu.sdkOk
+  const items = [
+    { label: '启动', disabled: !canStart || a.running, onClick: () => emuStart(name, 'normal') },
+    { label: '冷启动（不加载快照）', disabled: !canStart || a.running, onClick: () => emuStart(name, 'cold') },
+    { label: '无窗口启动', disabled: !canStart || a.running, onClick: () => emuStart(name, 'headless') },
+    { label: '清除数据启动', danger: true, disabled: !canStart || a.running, onClick: () => {
+        if (confirm(`「${a.display || name}」的清数据启动会抹掉模拟器里所有数据，继续？`)) emuStart(name, 'wipe')
+      } },
+    { sep: true },
+    { label: '停止', disabled: !a.running, onClick: () => emuStop(name) },
+    { label: '重启', disabled: !a.running, onClick: () => emuRestart(name) },
+    { sep: true },
+    { label: '设备详情', onClick: () => emuDetail(name) },
+    { label: '打开 AVD 目录', onClick: () => api.emu.reveal(name) },
+    { label: '复制 AVD 名称', onClick: () => copyText(name, 'AVD 名称已复制') },
+    { label: '复制启动命令', disabled: !canStart, onClick: () => copyText(emuLaunchCmd(a), '启动命令已复制') },
+    { sep: true },
+    { label: '删除这个模拟器…', danger: true, disabled: a.running, onClick: () => emuRemove(name) }
+  ]
+  showMenu(evt, items)
+}
+
+function emuPanelMenu(evt) {
+  const running = state.emu.avds.filter((a) => a.running).length
+  showMenu(evt, [
+    { label: '重新扫描列表', onClick: () => emuLoad() },
+    { label: '选择 SDK 根目录…', onClick: () => emuPickSdk() },
+    { label: '打开 SDK 目录', disabled: !state.emu.sdkOk, onClick: () => api.emu.openSdk() },
+    { label: '打开 AVD 目录', onClick: () => api.misc.openPath(state.emu.avdHome) },
+    { sep: true },
+    { label: `全部停止（${running}）`, disabled: !running, onClick: () => emuStopAll() },
+    { label: '复制 AVD 目录', onClick: () => copyText(state.emu.avdHome, 'AVD 目录已复制') },
+    { sep: true },
+    { label: '刷新设备列表', onClick: () => refreshDevices(true) }
+  ])
+}
+
+function bindEmu() {
+  const openEmus = $('#btnOpenEmus')
+  if (openEmus) {
+    openEmus.addEventListener('click', () => {
+      $('#mainEmpty').classList.add('hidden')
+      $('#devicePane').classList.remove('hidden')
+      switchTab('emus')
+    })
+  }
+  $('#emuPickSdk').addEventListener('click', emuPickSdk)
+  $('#emuRefresh').addEventListener('click', () => emuLoad())
+  $('#emuStopAll').addEventListener('click', emuStopAll)
+  $('#emuSdk').addEventListener('click', () => {
+    if (!state.emu.sdk) emuPickSdk()
+  })
+  $('#emuList').addEventListener('contextmenu', (e) => {
+    if (e.target.closest('.emu-item')) return
+    e.preventDefault()
+    e.stopPropagation()
+    hideMenu()
+    emuPanelMenu(e)
+  })
+}
+
+function emusOnShow() {
+  if (!state.emu.avds.length) emuLoad({ silent: true })
+  else renderEmus()
+  clearInterval(state.emu.timer)
+  // 模拟器启停不像手机那样有广播，靠轮询（3 秒）跟着 adb 的模拟器状态
+  state.emu.timer = setInterval(() => {
+    if (state.tab === 'emus' && !state.emu.loading) emuLoad({ silent: true })
+  }, 5000)
+}
+
+function emusOffShow() {
+  clearInterval(state.emu.timer)
+  state.emu.timer = null
+}
+
 function switchTab(name) {
+  state.tab = name
   $$('#tabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name))
   $$('.pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name))
+  if (!state.devices.length) showMainEmpty()
   api.settings.set('lastTab', name)
   if (name === 'apps') loadApps(false)
   if (name === 'files') {
@@ -4066,6 +4385,8 @@ function switchTab(name) {
   if (name === 'mirror') mirrorOnShow()
   else if (mirror.on) mirrorStop('切到别的页面了')
   if (name === 'tools') toolsOnShow()
+  if (name === 'emus') emusOnShow()
+  else emusOffShow()
 }
 
 // ------------------------------------------------------------ 事件绑定
@@ -4364,6 +4685,7 @@ function bindUI() {
 
   bindMirror()
   bindTools()
+  bindEmu()
 }
 
 // ------------------------------------------------------------ 启动
@@ -4378,6 +4700,7 @@ function refreshCurrent() {
     return
   }
   if (active === 'pane-overview') return loadInfo()
+  if (active === 'pane-emus') return emuLoad()
   if (active === 'pane-screen') return toast('截图页没有可刷新的数据，按 Ctrl+Shift+S 直接截屏')
   toast('已刷新')
 }

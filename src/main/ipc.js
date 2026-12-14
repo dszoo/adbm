@@ -8,6 +8,7 @@ const adb = require('./adb')
 const store = require('./store')
 const appmeta = require('./appmeta')
 const transfer = require('./transfer')
+const emulator = require('./emulator')
 
 function ok(data) {
   return { ok: true, data }
@@ -570,6 +571,45 @@ function register(win) {
     const file = path.join(dir, `应用清单-${new Date().toISOString().slice(0, 10)}.csv`)
     fs.writeFileSync(file, '\ufeff' + csv, 'utf8')
     return { path: file, dir, count }
+  })
+
+  // ---------------------------------------------------------- 模拟器（AVD）
+  handle('emu:info', async () => emulator.info())
+
+  handle('emu:pickSdk', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择 Android SDK 根目录',
+      properties: ['openDirectory'],
+      defaultPath: emulator.sdkPath() || undefined
+    })
+    if (res.canceled || !res.filePaths.length) return { canceled: true }
+    return { canceled: false, ...emulator.setSdkPath(res.filePaths[0]) }
+  })
+
+  handle('emu:setSdk', async (_e, p) => emulator.setSdkPath(p))
+
+  handle('emu:list', async () => emulator.list())
+
+  handle('emu:detail', async (_e, name) => emulator.detail(name))
+
+  handle('emu:start', async (_e, name, mode) => emulator.start(name, mode))
+
+  handle('emu:stop', async (_e, name) => emulator.stop(name))
+
+  handle('emu:remove', async (_e, name) => emulator.remove(name))
+
+  handle('emu:reveal', async (_e, name) => {
+    const d = emulator.detail(name)
+    if (d.confPath) shell.showItemInFolder(d.confPath)
+    else await shell.openPath(d.dir)
+    return { dir: d.dir }
+  })
+
+  handle('emu:openSdk', async () => {
+    const i = emulator.info()
+    if (!i.sdkPath) throw new Error('还没选择 Android SDK 根目录')
+    await shell.openPath(i.sdkPath)
+    return i.sdkPath
   })
 
   // ---------------------------------------------------------- 杂项

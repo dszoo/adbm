@@ -183,6 +183,20 @@ contextBridge.exposeInMainWorld('api', {
     csv: (serial) => invoke('report:csv', serial)
   },
 
+  // 模拟器（AVD）：选 SDK 目录 → 自动发现本地 AVD → 启动 / 停止 / 删除
+  emu: {
+    info: () => invoke('emu:info'),
+    pickSdk: () => invoke('emu:pickSdk'),
+    setSdk: (p) => invoke('emu:setSdk', p),
+    list: () => invoke('emu:list'),
+    detail: (name) => invoke('emu:detail', name),
+    start: (name, mode) => invoke('emu:start', name, mode),
+    stop: (name) => invoke('emu:stop', name),
+    remove: (name) => invoke('emu:remove', name),
+    reveal: (name) => invoke('emu:reveal', name),
+    openSdk: () => invoke('emu:openSdk')
+  },
+
   logcat: {
     start: (serial, opts) => invoke('logcat:start', serial, opts),
     stop: (serial) => invoke('logcat:stop', serial),
