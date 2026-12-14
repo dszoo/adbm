@@ -349,6 +349,10 @@ git push origin v0.4.0     # 推 tag 即触发：打包 + 建 draft Release
 
 * **只用原生&#x20;**`adb.exe`：所有能力都是 adb 命令 + 输出解析，没有第三方 Android 库，没有 native 编译，便携版体积极小
 
+* **全应用只认一个 adb**：选路由 `src/main/toolchain.js` 一处决定，顺序是「手动指定 → 随包 `resources/platform-tools` → 环境变量 `ADB_PATH` → 系统 PATH 里所有 adb → 常见 SDK 目录」，第一个存在的生效。侧栏底部只显示 `adb 版本 · 来源`，鼠标悬停才出完整路径；诊断里会列出机器上其它 adb（版本不一致最容易互相杀 5037），检测到手动指定过时脚底多一个「恢复自动选 adb」
+
+* **SDK 发现与 adb 选用来解耦**：模拟器页找 `emulator.exe` 时用 `toolchain.sdkRoots()`（环境变量 / `LOCALAPPDATA\Android\Sdk` / 常见盘符 / PATH 里 adb 的上一级），不再从「当前 adb 路径」反推——否则一旦优先用随包 adb，反推出的 SDK 会变成 `<应用目录>\resources`，模拟器就全部消失了
+
 * **投屏为什么是截图流**：每帧一次 `screencap`，本机模拟器约 2 帧 / 秒、USB 真机 3–6 帧 / 秒、无线 1–2 帧 / 秒。够点按钮和看界面变化，滑动会有拖影
 
 * **投屏帧不走 IPC**：单帧 PNG 1–2MB，转 base64 过 IPC 会把界面卡死。现在由主进程写临时 PNG（`%TEMP%\adbtool-mirror\adbtool-mirror-frame.png`），渲染层用 `file://` 加时间戳加载，顺带不会堆内存

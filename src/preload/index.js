@@ -16,7 +16,8 @@ contextBridge.exposeInMainWorld('api', {
   adb: {
     restart: () => invoke('adb:restart'),
     version: () => invoke('adb:version'),
-    pickPath: () => invoke('adb:pickPath')
+    pickPath: () => invoke('adb:pickPath'),
+    resetPath: () => invoke('adb:resetPath')
   },
 
   devices: {

@@ -8,6 +8,7 @@ const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
 const adb = require('./adb')
+const toolchain = require('./toolchain')
 const store = require('./store')
 
 function cfg() {
@@ -40,15 +41,8 @@ function sdkCandidates() {
   const out = []
   const saved = cfg().sdkPath
   if (saved) out.push(saved)
-  for (const k of ['ANDROID_SDK_ROOT', 'ANDROID_HOME']) {
-    if (process.env[k]) out.push(process.env[k])
-  }
-  if (process.env.LOCALAPPDATA) out.push(path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk'))
-  // 本机历史上用过的位置，跟 appmeta 里找 aapt2 的思路一致
-  out.push('D:\\Env\\Windows\\android\\sdk')
-  // 从 adb 路径反推：<sdk>\platform-tools\adb.exe
-  const adbPath = adb.getAdbPath()
-  if (adbPath) out.push(path.resolve(path.dirname(adbPath), '..'))
+  // SDK 发现与「当前用哪个 adb」解耦：随包 adb 在应用目录里，不能拿来回推 SDK
+  for (const r of toolchain.sdkRoots()) out.push(r)
   return out
 }
 

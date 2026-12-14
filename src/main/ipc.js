@@ -45,6 +45,7 @@ function register(win) {
     const v = await adb.version()
     return {
       adbPath: adb.getAdbPath(),
+      adb: adb.getAdbInfo(),
       version: v,
       wireless: store.listWireless(),
       settings: store.get().settings,
@@ -73,6 +74,15 @@ function register(win) {
     await adb.startServer()
     const v = await adb.version()
     return { canceled: false, path: p, version: v }
+  })
+
+  // 回到自动：清掉手动指定的那条，按 随包 → ADB_PATH → PATH → SDK 重新解析
+  handle('adb:resetPath', async () => {
+    store.setAdbPath('')
+    adb.init('')
+    await adb.killServer().catch(() => {})
+    await adb.startServer()
+    return { path: adb.getAdbPath(), adb: adb.getAdbInfo(), version: await adb.version() }
   })
 
   // ---------------------------------------------------------- 设备

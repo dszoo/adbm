@@ -233,8 +233,9 @@ function renderAdb(v) {
     return
   }
   el.className = 'adb-state ok'
-  el.textContent = `adb ${v.clientVersion || ''} · ${v.path}`
-  el.title = el.textContent
+  const src = v.sourceText || ''
+  el.textContent = `adb ${v.clientVersion || ''}${src ? ' · ' + src : ''}`
+  el.title = v.path
 }
 
 // ------------------------------------------------------------ 设备列表
@@ -748,12 +749,25 @@ async function openDiag() {
 }
 
 function renderDiagFoot() {
+  const manual = (state.adbVersion && state.adbVersion.source) === 'manual'
   $('#utilFoot').innerHTML =
     '<button class="btn ghost" id="diagRerun">重新诊断</button>' +
     '<button class="btn ghost" id="diagRestart">重启 adb 服务</button>' +
+    (manual ? '<button class="btn ghost" id="diagAdbAuto">恢复自动选 adb</button>' : '') +
     '<button class="btn ghost" id="diagCopy">复制结果</button>' +
     '<button class="btn ghost" id="utilFootClose">关闭</button>'
   $('#diagRerun').addEventListener('click', openDiag)
+  if (manual) {
+    $('#diagAdbAuto').addEventListener('click', async () => {
+      toast('正在按「随包 → 环境变量 → PATH → SDK」重新选择 adb…')
+      const r = await api.adb.resetPath()
+      if (r && r.ok) {
+        renderAdb(r.data.version)
+        toast('已改用「' + (r.data.version.sourceText || '自动') + '」的 adb', 'success')
+        openDiag()
+      } else toast('恢复失败：' + (r && r.error), 'error')
+    })
+  }
   $('#diagRestart').addEventListener('click', async () => {
     toast('正在重启 adb 服务…')
     const r = await api.adb.restart()

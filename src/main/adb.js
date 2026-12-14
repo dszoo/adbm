@@ -9,70 +9,26 @@ const { spawn, execFileSync } = require('child_process')
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
+const toolchain = require('./toolchain')
 
 let adbPath = null
+let adbSource = 'none'
 /** 所有在跑的子进程，退出时统一清理 */
 const children = new Set()
 /** logcat 流：serial -> child */
 const logcatStreams = new Map()
 
 // ---------------------------------------------------------------- 路径探测
-
-function whereAdb() {
-  try {
-    const out = execFileSync('where.exe', ['adb'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 5000
-    })
-    const first = out
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean)[0]
-    return first || null
-  } catch {
-    return null
-  }
-}
+// 具体顺序见 toolchain.js（手动 → 随包 → ADB_PATH → PATH → SDK 常见位置）
 
 function findAdb() {
-  const candidates = []
-  const fromPath = whereAdb()
-  if (fromPath) candidates.push(fromPath)
-  if (process.env.ADB_PATH) candidates.push(process.env.ADB_PATH)
-
-  // 打包后随包携带的 platform-tools
-  if (process.resourcesPath) {
-    candidates.push(path.join(process.resourcesPath, 'platform-tools', 'adb.exe'))
-  }
-  candidates.push(path.join(__dirname, '..', '..', 'resources', 'platform-tools', 'adb.exe'))
-
-  const local = process.env.LOCALAPPDATA || ''
-  const home = os.homedir()
-  candidates.push(
-    path.join(local, 'Android', 'Sdk', 'platform-tools', 'adb.exe'),
-    path.join(home, 'AppData', 'Local', 'Android', 'Sdk', 'platform-tools', 'adb.exe'),
-    'C:\\Android\\platform-tools\\adb.exe',
-    'D:\\Android\\platform-tools\\adb.exe',
-    'C:\\platform-tools\\adb.exe'
-  )
-
-  for (const p of candidates) {
-    try {
-      if (p && fs.existsSync(p)) return p
-    } catch {
-      /* ignore */
-    }
-  }
-  return null
+  return toolchain.resolveAdb('').path
 }
 
 function init(savedPath) {
-  if (savedPath && fs.existsSync(savedPath)) {
-    adbPath = savedPath
-    return adbPath
-  }
-  adbPath = findAdb()
+  const r = toolchain.resolveAdb(savedPath || '')
+  adbPath = r.path || null
+  adbSource = r.path ? r.source : 'none'
   return adbPath
 }
 
@@ -80,9 +36,21 @@ function getAdbPath() {
   return adbPath
 }
 
+/** 当前 adb 的来历：manual / bundled / env / path / sdk */
+function getAdbInfo() {
+  return {
+    path: adbPath || '',
+    source: adbSource,
+    sourceText: toolchain.SOURCE_TEXT[adbSource] || '',
+    exists: !!adbPath && fs.existsSync(adbPath),
+    candidates: toolchain.resolveAdb(adbSource === 'manual' ? adbPath : '').candidates
+  }
+}
+
 function setAdbPath(p) {
   if (!p || !fs.existsSync(p)) throw new Error('adb 路径不存在：' + p)
   adbPath = p
+  adbSource = 'manual'
   return adbPath
 }
 
@@ -245,6 +213,8 @@ async function version() {
     clientVersion: m ? m[1] : '',
     buildVersion: v ? v[1] : '',
     path: adbPath,
+    source: adbSource,
+    sourceText: toolchain.SOURCE_TEXT[adbSource] || '',
     raw
   }
 }
@@ -613,6 +583,32 @@ async function diagnose() {
   } else {
     const exists = fs.existsSync(p)
     push('adb 可执行文件', exists ? 'good' : 'bad', p, exists ? '' : '路径不存在，请重新指定')
+  }
+
+  // 用的是哪一个 adb：手动 / 随包 / 环境变量 / PATH / SDK
+  if (p) {
+    const info = getAdbInfo()
+    const others = (info.candidates || []).filter(
+      (it) => it.exists && it.path.toLowerCase() !== p.toLowerCase()
+    )
+    push(
+      'adb 来源',
+      info.source === 'manual' ? 'good' : info.source === 'bundled' ? 'good' : 'warn',
+      `${info.sourceText}：${p}`,
+      info.source === 'manual'
+        ? '手动指定的优先于随包；想改回自动点下面「恢复自动」'
+        : info.source === 'bundled'
+          ? ''
+          : '机器上还有别的 adb，版本不一致时容易抢 5037；可点「恢复自动」改用随包版本'
+    )
+    if (others.length) {
+      push(
+        '其它 adb',
+        'warn',
+        others.map((it) => `${toolchain.SOURCE_TEXT[it.source] || it.source}：${it.path}`).join('\n'),
+        '同一时间只该有一个 adb 在跟 5037 打交道，版本不同会互相杀 server'
+      )
+    }
   }
 
   const v = await version()
@@ -2026,6 +2022,7 @@ module.exports = {
   init,
   findAdb,
   getAdbPath,
+  getAdbInfo,
   setAdbPath,
   version,
   startServer,
