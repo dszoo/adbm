@@ -26,7 +26,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 | 连接历史 | 最近 80 条，成功绿点、失败红点 + 原因 + 时间，可清空 |
 | USB 转无线 | 插着 USB 时一键 `tcpip 5555`，自动读出手机局域网 IP 填进连接框 |
 | 真实连通性校验 | `adb connect` 回 `connected` 但设备实际 `offline`（手机没完成握手）时不再误判成功，提示重开一次无线调试 |
-| 面板折叠 | 标题可点折叠（`▾`/`▸`），状态记本地。首次打开默认折叠；一台可用设备都没有时自动展开。手动点过就按你的选择，不再自动切 |
+| 面板折叠 | 标题带图标、可点折叠（`▾`/`▸`），状态记本地。**默认折叠**，只有「一台可用设备都没有」时才自动展开（面板这时是唯一入口），这个判断只在拿到第一份设备列表时做一次；手动点过就按你的选择，不再自动切 |
 
 > 二维码配对没做：Android 11+ 是**手机显示二维码、开发机去扫**，没有「手机扫电脑二维码」的入口。替代方案是右键设备「复制地址」+ 局域网扫描 + 连接历史。
 
@@ -145,7 +145,26 @@ npm install
 npm start
 ```
 
-**打包不在此阶段**：菜单里的 3 / 4 只是命令入口，`npm run dist` / `npm run dist:portable` 也在，但要等明确要求再执行（打包前还需把 `resources\aapt2`、`resources\scrcpy` 补进 electron-builder 的 `extraResources`，否则解析应用名和 scrcpy 在便携版里会失效）。
+**本地不打包**：菜单 3 / 4 与 `npm run dist` / `npm run dist:portable` 只是命令入口，日常开发只跑源码，出安装包统一走 CI（见下）。
+
+### 发布安装包（GitHub Actions）
+
+打包环境在 GitHub 提供的 Windows runner 上，本机只要装 Node 就能开发。
+
+```powershell
+git tag v0.4.0
+git push origin v0.4.0     # 推 tag 即触发：打包 + 建 draft Release
+```
+
+| 项 | 说明 |
+|---|---|
+| 触发 | 推 `v*` tag → 打包并建 Release（草稿态，确认能装再 Publish）；或在 Actions 页面手动 Run workflow → 只出构建产物 |
+| 产出 | NSIS 安装包 `ADB手机管家-<版本>-x64.exe`、便携版 `ADB手机管家-<版本>-绿色版.exe`，同时作为 Artifacts 保留 30 天 |
+| 版本号 | 以 tag 为准，工作流会写回 `package.json` 再打包；手动构建则沿用现有版本号 |
+| 随包资源 | `resources\platform-tools`、`resources\aapt2` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；scrcpy 仍可选，放 `resources\scrcpy\` 或在设置里指路径 |
+| 签名 | 没有证书，安装时 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行 |
+
+工作流文件：`.github\workflows\release-windows.yml`。
 
 ### 输出位置
 
@@ -180,6 +199,7 @@ npm start
 - **`input text` 只支持 ASCII**：中文只能走手机输入法或先贴到手机剪贴板
 - **`dumpsys package` 不含应用名**（国产 ROM 实测）：必须解析 APK，见上面 aapt2 的只读关键段方案
 - **拖拽取真实路径**：Electron 32+ 移除了 `File.path`，改用 `webUtils.getPathForFile`；从压缩包或网盘客户端拖出的「虚拟文件」拿不到路径，会提示只支持本地 apk
+- **UI 状态只记用户的选择**：面板折叠、上次标签页这类偏好用 `localStorage` 存，自检脚本跑完会清掉，不会把「展开态」留在机器上误导下次启动
 
 ---
 
@@ -202,6 +222,7 @@ AdbManager/
 │  ├─ aapt2/aapt2.exe          随包 aapt2（解析应用名/图标/APK 元信息）
 │  └─ scrcpy/                  （可选）放 scrcpy.exe 后投屏页可直接拉起
 ├─ scripts/            联调与自检脚本（见下）
+├─ .github/workflows/release-windows.yml   推 tag 出 Windows 安装包
 ├─ 启动开发版.bat       菜单式启动脚本（GBK）
 └─ package.json
 ```
@@ -234,7 +255,7 @@ Get-Process electron -EA SilentlyContinue | Stop-Process -Force
 $env:ADBTOOL_SMOKE='1'
 & .\node_modules\electron\dist\electron.exe .
 
-# 定向自检：投屏/录屏/压测/UI 层级/存储/电池/开关/报告/预览，约 1 分钟
+# 定向自检：左侧栏/投屏/录屏/压测/UI 层级/存储/电池/开关/报告/预览，约 1 分钟
 # 日志 %TEMP%\adbtool-selftest.log，另出 %TEMP%\adbtool-st-*.png
 $env:ADBTOOL_SELFTEST='1'
 & .\node_modules\electron\dist\electron.exe .
@@ -272,7 +293,7 @@ node scripts\check-preview.js
   - `fix: 文件页右键菜单点选后不关闭`
   - `docs: 补充投屏帧落盘的说明`
   - `chore: 更新自检脚本`
-- 版本号只存在 `package.json` 的 `version`，用于打包产物命名；需要标记节点时打 tag：`git tag -a v0.3.1 -m "投屏与工具页"`。当前阶段**不打包**，tag 仅作节点标记
+- 版本号只存在 `package.json` 的 `version`，产物命名也用它；打 tag 会触发 GitHub Actions 出安装包：`git tag -a v0.4.0 -m "文件页右键菜单"` + `git push origin v0.4.0`
 - 不提交的东西见 `.gitignore`：`node_modules/`、`dist/`（旧打包产物，保留在本地但不入库）、日志、临时文件
 - 行尾见 `.gitattributes`：源码与文档统一 LF 入库，`启动开发版.bat` 等批处理保持 CRLF；`resources` 里的 exe/dll 按二进制处理，不做换行转换
 - 随包二进制（`resources\platform-tools\adb.exe` 等）直接入库，拿到目录就能跑，不用再找 SDK
