@@ -45,6 +45,10 @@ function register(win) {
   scrcpy.setStatsHandler((s) => {
     if (win && !win.isDestroyed()) win.webContents.send('scrcpy:stats', s)
   })
+  // 应用内下载新版的进度
+  update.onProgress((p) => {
+    if (win && !win.isDestroyed()) win.webContents.send('app:updateProgress', p)
+  })
 
   // ---------------------------------------------------------- 基础
   handle('app:init', async () => {
@@ -66,6 +70,10 @@ function register(win) {
   }))
   // 检查 GitHub release：返回当前/最新版本、是否有更新、下载页与更新说明
   handle('app:checkUpdate', async () => update.check())
+  // 应用内下载新版安装包（保存到系统「下载」目录），进度走 app:updateProgress
+  handle('app:updateDownload', async (_e, kind) => update.download(kind === 'portable' ? 'portable' : 'setup'))
+  handle('app:updateCancel', async () => update.cancel())
+  handle('app:updateInstall', async (_e, file) => update.install(file))
   handle('shell:openExternal', async (_e, url) => {
     const u = String(url || '')
     if (!/^https?:\/\//i.test(u)) throw new Error('只允许打开 http/https 链接')

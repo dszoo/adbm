@@ -47,6 +47,8 @@ const state = {
   retry: {},
   settings: {},
   shots: [],
+  // 检查更新 / 应用内下载：跨多次打开设置面板保留状态
+  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: '' },
   perf: {
     running: false,
     timer: null,
@@ -717,13 +719,16 @@ function openSettings() {
       <div class="set-row">
         <div>
           <div class="set-name">当前版本 <span class="mono" id="setVer">—</span></div>
-          <div class="set-desc" id="setUpdateMsg">从 GitHub 的 release 检查有没有新版</div>
+          <div class="set-desc" id="setUpdateMsg">从 GitHub 的 release 检查有没有新版，可直接在这里下载</div>
         </div>
         <div class="set-acts">
           <button class="btn ghost tiny" id="setCheckUpdate">检查更新</button>
+          <button class="btn primary tiny hidden" id="setUpdateDownload">下载更新</button>
+          <button class="btn ghost tiny hidden" id="setUpdateInstall">立即安装</button>
           <button class="btn ghost tiny hidden" id="setOpenRelease">打开发布页</button>
         </div>
       </div>
+      <div id="setUpdateProg" class="sc-progress hidden"><div class="sc-bar"><i></i></div><div class="sc-ptext"></div></div>
     </div>`
   openUtil('设置', '只影响本机，随时可改', body, '<button class="btn ghost" id="utilFootClose">关闭</button>')
   $('#setCfgPath').textContent = state.configFile || '—'
@@ -764,35 +769,78 @@ function openSettings() {
     if (list.ok) onDevices(list.data)
   })
 
-  // 关于 / 检查更新：读当前版本，点按钮才联网查 GitHub release
-  let updateUrl = ''
+  // 关于 / 检查更新：读当前版本，点按钮才联网查 GitHub release；发现新版可在应用内直接下载安装包
   api.app.version().then((r) => {
     if (r.ok) $('#setVer').textContent = 'v' + r.data.version
   })
+  updRender()
   $('#setCheckUpdate').addEventListener('click', async () => {
     const btn = $('#setCheckUpdate')
-    const msg = $('#setUpdateMsg')
     btn.disabled = true
-    msg.textContent = '正在检查…'
+    $('#setUpdateMsg').textContent = '正在检查…'
     const r = await api.app.checkUpdate()
     btn.disabled = false
     if (!r.ok) {
-      msg.textContent = '检查失败：' + r.error
+      $('#setUpdateMsg').textContent = '检查失败：' + r.error
       return
     }
     const d = r.data
-    updateUrl = d.url || ''
+    state.update.hasUpdate = !!d.hasUpdate
+    state.update.latest = d.latest || ''
+    state.update.current = d.current || ''
+    state.update.url = d.url || ''
     if (d.hasUpdate) {
+      if (state.update.phase !== 'done') state.update.phase = 'ready'
       const date = d.publishedAt ? new Date(d.publishedAt).toLocaleDateString('zh-CN') : ''
-      msg.innerHTML = `发现新版 <b>v${esc(d.latest)}</b>（当前 v${esc(d.current)}）${date ? ' · ' + date : ''}`
-      $('#setOpenRelease').classList.remove('hidden')
+      const size = d.setup && d.setup.size ? ` · 安装包 ${scFmtBytes(d.setup.size)}` : ''
+      $('#setUpdateMsg').innerHTML = `发现新版 <b>v${esc(d.latest)}</b>（当前 v${esc(d.current)}）${
+        date ? ' · ' + date : ''
+      }${size}`
     } else {
-      msg.textContent = `已是最新版本（v${d.current}）`
-      $('#setOpenRelease').classList.add('hidden')
+      state.update.phase = 'idle'
+      $('#setUpdateMsg').textContent = `已是最新版本（v${d.current}）`
     }
+    updRender()
+  })
+  $('#setUpdateDownload').addEventListener('click', async () => {
+    const u = state.update
+    if (u.phase === 'downloading' || u.phase === 'meta') {
+      await api.app.updateCancel()
+      return
+    }
+    u.phase = 'meta'
+    u.error = ''
+    u.got = 0
+    u.pct = 0
+    updRender()
+    const r = await api.app.updateDownload('setup')
+    if (!r.ok) {
+      u.phase = 'error'
+      u.error = r.error
+      updRender()
+      return
+    }
+    u.phase = 'done'
+    u.path = r.data.path
+    u.name = r.data.name
+    u.latest = r.data.version
+    u.total = r.data.size
+    updRender()
+  })
+  $('#setUpdateInstall').addEventListener('click', async () => {
+    const u = state.update
+    if (!u.path) return
+    const btn = $('#setUpdateInstall')
+    btn.disabled = true
+    const r = await api.app.updateInstall(u.path)
+    if (!r.ok) {
+      btn.disabled = false
+      return toast('启动安装包失败：' + r.error, 'error')
+    }
+    toast('安装程序已启动，本程序将自动退出', 'success')
   })
   $('#setOpenRelease').addEventListener('click', () => {
-    if (updateUrl) api.misc.openExternal(updateUrl)
+    if (state.update.url) api.misc.openExternal(state.update.url)
   })
 
   $('#setAutoReconnect').addEventListener('change', (e) => {
@@ -856,6 +904,43 @@ function openSettings() {
     $('#autoReconnect').checked = true
     toast('已恢复默认设置，重新打开设置可确认')
   })
+}
+
+// 设置「关于」里的更新状态渲染：设置抽屉没打开时直接返回，状态留在 state.update
+function updRender() {
+  const msg = $('#setUpdateMsg')
+  const prog = $('#setUpdateProg')
+  const dl = $('#setUpdateDownload')
+  const inst = $('#setUpdateInstall')
+  const rel = $('#setOpenRelease')
+  if (!msg || !prog || !dl || !inst || !rel) return
+  const u = state.update
+  const busy = u.phase === 'meta' || u.phase === 'downloading'
+  prog.classList.toggle('hidden', !(busy || u.phase === 'done' || u.phase === 'error' || u.phase === 'cancel'))
+  prog.classList.toggle('err', u.phase === 'error')
+  const bar = prog.querySelector('.sc-bar > i')
+  const txt = prog.querySelector('.sc-ptext')
+  if (bar) bar.style.width = (u.phase === 'done' ? 100 : u.pct || 0) + '%'
+  if (txt) {
+    if (u.phase === 'meta') txt.textContent = '正在获取安装包信息…'
+    else if (u.phase === 'downloading')
+      txt.textContent = `${u.latest ? 'v' + u.latest + ' · ' : ''}${scFmtBytes(u.got)} / ${scFmtBytes(
+        u.total
+      )} · ${u.pct || 0}%`
+    else if (u.phase === 'done') txt.textContent = `已保存 ${u.name}（${scFmtBytes(u.total)}）· ${u.path}`
+    else if (u.phase === 'error') txt.textContent = '下载失败：' + (u.error || '未知错误')
+    else if (u.phase === 'cancel') txt.textContent = '已取消下载'
+  }
+  dl.classList.toggle('hidden', !u.hasUpdate || u.phase === 'done')
+  dl.textContent = busy ? '取消下载' : u.phase === 'error' || u.phase === 'cancel' ? '重试下载' : '下载更新'
+  inst.classList.toggle('hidden', u.phase !== 'done')
+  inst.disabled = false
+  rel.classList.toggle('hidden', !u.hasUpdate)
+  if (u.phase === 'done') {
+    msg.innerHTML = `已下载 <b>v${esc(u.latest)}</b>（当前 v${esc(u.current || '')}），点「立即安装」升级`
+  } else if (busy) {
+    msg.innerHTML = `正在下载新版 <b>v${esc(u.latest || '')}</b>，完成后可直接安装`
+  }
 }
 
 async function openDiag() {
@@ -6083,6 +6168,30 @@ function bindUI() {
 
   // 主进程通知
   api.misc.onNotify((n) => toast(n.text, n.type === 'error' ? 'error' : 'success'))
+  // 新版安装包下载进度（设置抽屉关着也照收，重开时按 state.update 还原）
+  api.app.onUpdateProgress((p) => {
+    const u = state.update
+    if (!p || !p.phase) return
+    if (p.phase === 'meta') u.phase = 'meta'
+    else if (p.phase === 'download') {
+      u.phase = 'downloading'
+      u.got = p.got || 0
+      u.total = p.total || u.total
+      u.pct = p.pct || 0
+      if (p.version) u.latest = p.version
+    } else if (p.phase === 'done') {
+      u.phase = 'done'
+      u.path = p.path || u.path
+      u.name = p.name || u.name
+      u.total = p.size || u.total
+      u.latest = p.version || u.latest
+      toast('新版已下载到系统「下载」目录', 'success')
+    } else if (p.phase === 'error') {
+      u.phase = 'error'
+      u.error = p.error || ''
+    } else if (p.phase === 'cancel') u.phase = 'cancel'
+    updRender()
+  })
   api.wireless.onRetry((p) => {
     if (!p || !p.addr) return
     if (p.attempt) state.retry[p.addr] = { attempt: p.attempt }
