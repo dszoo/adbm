@@ -113,7 +113,9 @@ contextBridge.exposeInMainWorld('api', {
     list: (dir) => invoke('lf:list', dir),
     mkdir: (dir) => invoke('lf:mkdir', dir),
     reveal: (p) => invoke('lf:reveal', p),
-    open: (p) => invoke('lf:open', p)
+    open: (p) => invoke('lf:open', p),
+    thumb: (p) => invoke('lf:thumb', p),
+    remove: (paths) => invoke('lf:delete', paths)
   },
 
   perf: {

@@ -2208,6 +2208,23 @@ async function xfPullFromDevice(items, localDir) {
   toast(`已加入下载队列：${list.length} 个 → ${r.data.dir}`, 'success')
 }
 
+/** 本机栏：删掉选中的文件（目录不在此处删），走系统回收站 */
+async function lfDeleteSel() {
+  const items = state.lf.entries.filter((e) => state.lf.sel.has(e.name) && !e.dir)
+  if (!items.length) return toast('这里只删文件；目录请到资源管理器处理', 'error')
+  const names = items.slice(0, 5).map((e) => e.name).join('、') + (items.length > 5 ? ' 等' : '')
+  if (!confirm(`把这 ${items.length} 个文件移到回收站？\n${names}`)) return
+  const r = await api.lf.remove(items.map((e) => lfJoin(state.lf.path, e.name)))
+  if (!r.ok) return toast('删除失败：' + r.error, 'error')
+  const bad = (r.data || []).filter((x) => !x.ok)
+  toast(
+    `已移入回收站：${(r.data || []).length - bad.length} / ${(r.data || []).length}` +
+      (bad.length ? '\n✘ ' + bad.map((x) => baseName(x.path) + '：' + (x.message || '')).join('；') : ''),
+    bad.length ? 'error' : 'success'
+  )
+  lfLoad(state.lf.path)
+}
+
 // ------------------------------------------------ 传完之后自动刷新列表
 
 // 上传结束刷新手机栏，下载结束刷新本机栏；短时间多个任务收尾只刷一次
@@ -2477,6 +2494,14 @@ function bindFs() {
   })
 
   const lfBox = $('#lfList')
+  // 行是 draggable 的，Chromium 有时会把双击吞掉，所以双击自己算（两次点击同一条 400ms 内即可）
+  let lastLfClick = { name: '', at: 0 }
+  const lfActivate = async (ent) => {
+    if (!ent) return
+    if (ent.dir) return lfLoad(lfJoin(state.lf.path, ent.name))
+    const r = await api.lf.open(lfJoin(state.lf.path, ent.name))
+    if (r.ok && r.data.error) toast('打不开这个文件：' + r.data.error, 'error')
+  }
   lfBox.addEventListener('click', (e) => {
     const row = e.target.closest('.fs-row')
     if (!row) return
@@ -2489,15 +2514,20 @@ function bindFs() {
       state.lf.sel.add(name)
     }
     renderLf()
+    const now = Date.now()
+    const isDouble = lastLfClick.name === name && now - lastLfClick.at < 400
+    lastLfClick = isDouble ? { name: '', at: 0 } : { name, at: now }
+    if (!isDouble) return
+    const ent = state.lf.entries.find((x) => x.name === name)
+    lfActivate(ent)
   })
-  lfBox.addEventListener('dblclick', async (e) => {
+  lfBox.addEventListener('dblclick', (e) => {
+    // 原生双击到了也照常处理（拖拽生效时可能永远不来，所以上面还留了手动判定）
     const row = e.target.closest('.fs-row')
     if (!row) return
     const ent = state.lf.entries.find((x) => x.name === row.dataset.name)
-    if (!ent) return
-    if (ent.dir) return lfLoad(lfJoin(state.lf.path, ent.name))
-    const r = await api.lf.open(lfJoin(state.lf.path, ent.name))
-    if (r.ok && r.data.error) toast('打不开这个文件：' + r.data.error, 'error')
+    lastLfClick = { name: '', at: 0 }
+    lfActivate(ent)
   })
   lfBox.addEventListener('contextmenu', (e) => {
     e.preventDefault()
@@ -2518,7 +2548,7 @@ function bindFs() {
       state.lf.sel.add(ent.name)
       renderLf()
     }
-    showMenu(e, [
+    const menuItems = [
       {
         label: ent.dir ? '进入目录' : '上传到手机当前目录',
         onClick: () => (ent.dir ? lfLoad(full) : xfPushToDevice([full]))
@@ -2529,7 +2559,10 @@ function bindFs() {
       { label: '在资源管理器里显示', onClick: () => api.lf.reveal(full) },
       { label: '复制完整路径', onClick: () => copyText(full) },
       { label: '刷新', onClick: () => lfLoad(state.lf.path) }
-    ])
+    ]
+    // 目录不提供删除（这里只删文件），避免误删整棵目录树
+    if (!ent.dir) menuItems.push({ label: '删除（移入回收站）', danger: true, onClick: () => lfDeleteSel() })
+    showMenu(e, menuItems)
   })
 
   // 从本机栏把行拖出去（拖到右侧手机栏 = 上传到那个目录）
@@ -2551,6 +2584,66 @@ function bindFs() {
     $('#fsList').classList.remove('drag-over')
     $$('#fsList .fs-row').forEach((el) => el.classList.remove('drop-on'))
   })
+
+  // 图片悬停预览：在图片行上停 320ms 出缩略图（主进程出 320px 小图，不拉原图）
+  const pop = $('#thumbPop')
+  const popImg = $('#thumbImg')
+  const popCap = $('#thumbCap')
+  const thumbCache = new Map()
+  let hoverTimer = null
+  let hoverName = ''
+  const hideThumb = () => {
+    if (hoverTimer) {
+      clearTimeout(hoverTimer)
+      hoverTimer = null
+    }
+    hoverName = ''
+    pop.classList.add('hidden')
+  }
+  const showThumb = (dataUrl, cap, x0, y0) => {
+    popImg.src = dataUrl
+    popCap.textContent = cap
+    pop.classList.remove('hidden')
+    const r = pop.getBoundingClientRect()
+    let x = x0 + 18
+    let y = y0 + 14
+    if (x + r.width > window.innerWidth - 8) x = Math.max(8, x0 - r.width - 18)
+    if (y + r.height > window.innerHeight - 8) y = Math.max(8, window.innerHeight - r.height - 8)
+    pop.style.left = x + 'px'
+    pop.style.top = y + 'px'
+  }
+  lfBox.addEventListener('mouseover', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return hideThumb()
+    const name = row.dataset.name
+    const ent = state.lf.entries.find((x) => x.name === name)
+    if (!ent || ent.dir || fsKind(name, false) !== 'img') return hideThumb()
+    if (hoverName === name) return
+    hideThumb()
+    hoverName = name
+    const x0 = e.clientX
+    const y0 = e.clientY
+    hoverTimer = setTimeout(async () => {
+      hoverTimer = null
+      if (hoverName !== name) return
+      const full = lfJoin(state.lf.path, name)
+      let dataUrl = thumbCache.get(full)
+      if (dataUrl === undefined) {
+        const r = await api.lf.thumb(full)
+        dataUrl = r.ok && r.data ? r.data.dataUrl || '' : ''
+        if (dataUrl) {
+          if (thumbCache.size > 40) thumbCache.clear()
+          thumbCache.set(full, dataUrl)
+        }
+      }
+      if (hoverName !== name || !dataUrl) return
+      showThumb(dataUrl, `${name} · ${fmtSize(ent.size)}`, x0, y0)
+    }, 320)
+  })
+  lfBox.addEventListener('mouseleave', hideThumb)
+  lfBox.addEventListener('mousedown', hideThumb)
+  lfBox.addEventListener('scroll', hideThumb)
+  window.addEventListener('blur', hideThumb)
 
   // 传输队列
   $('#xfToggle').addEventListener('click', () => {
@@ -4240,36 +4333,40 @@ async function previewRemote(ent) {
   const d = requireOnline()
   if (!d) return
   if (!ent) return
-  openUtil('预览 · ' + ent.name, '<div class="dim">读取中…</div>')
+  // 注意：openUtil(标题, 副标题, 正文)；副标题是 textContent，正文才是 innerHTML。
+  // 之前把正文塞在第二位，结果整段 HTML 被当成文字显示在副标题里。
+  openUtil('预览', ent.name, '<div class="dim">读取中…</div>')
   const r = await api.preview.file(d.serial, ent.path)
   if (!r.ok) {
-    return openUtil('预览 · ' + ent.name, `<div class="fs-err">${esc(r.error)}</div>`)
+    return openUtil('预览', ent.name, `<div class="fs-err">${esc(r.error)}</div>`)
   }
   const p = r.data
   if (p.kind === 'image') {
     openUtil(
-      '预览 · ' + p.name,
-      `<div class="pv-imgwrap"><img class="pv-img" src="${p.dataUrl}" alt="" /></div>
-       <div class="dim" style="font-size:11px;margin-top:8px">${fmtSize(p.size)} · ${esc(p.mime)}</div>`
+      '预览',
+      `${p.name} · ${fmtSize(p.size)} · ${p.mime}`,
+      `<div class="pv-imgwrap"><img class="pv-img" src="${p.dataUrl}" alt="" /></div>`
     )
   } else if (p.kind === 'text') {
     openUtil(
-      '预览 · ' + p.name,
-      `<pre class="pv-text">${esc(p.text)}</pre>
-       <div class="dim" style="font-size:11px;margin-top:6px">${fmtSize(p.size)}${
-         p.truncated ? ' · 只显示前 60KB' : ''
-       }</div>`
+      '预览',
+      `${p.name} · ${fmtSize(p.size)}${p.truncated ? ' · 只显示前 60KB' : ''}`,
+      `<pre class="pv-text">${esc(p.text)}</pre>`
     )
   } else if (p.kind === 'apk') {
     openUtil(
-      '预览 · ' + p.name,
-      `<pre class="pv-text">${esc(p.badging || '没有可显示的元信息')}</pre>
-       <div class="dim" style="font-size:11px;margin-top:6px">${fmtSize(p.size)}</div>`
+      '预览',
+      `${p.name} · ${fmtSize(p.size)}`,
+      `<pre class="pv-text">${esc(p.badging || '没有可显示的元信息')}</pre>`
     )
   } else if (p.kind === 'toolarge') {
-    openUtil('预览 · ' + p.name, `<div class="dim">图片太大（${fmtSize(p.size)}），先下载再看</div>`)
+    openUtil('预览', p.name, `<div class="dim">图片太大（${fmtSize(p.size)}），先下载再看</div>`)
   } else {
-    openUtil('预览 · ' + p.name, `<div class="dim">二进制文件（${fmtSize(p.size)}），不支持预览，下载后用本机程序打开</div>`)
+    openUtil(
+      '预览',
+      p.name,
+      `<div class="dim">二进制文件（${fmtSize(p.size)}），不支持预览，下载后用本机程序打开</div>`
+    )
   }
 }
 

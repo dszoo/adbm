@@ -1565,6 +1565,33 @@ body.file-drop-active .app-shell {
   gap: 8px;
 }
 
+/* ============================================================ 本机栏图片悬停预览 */
+.thumb-pop {
+  position: fixed;
+  z-index: 75;
+  pointer-events: none;
+  padding: 6px;
+  max-width: 260px;
+  background: rgba(16, 21, 30, 0.97);
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+.thumb-pop img {
+  display: block;
+  max-width: 248px;
+  max-height: 248px;
+  border-radius: 6px;
+  background: #0b0f16;
+}
+.thumb-cap {
+  margin-top: 5px;
+  max-width: 248px;
+  font-size: 11px;
+  color: var(--dim);
+  word-break: break-all;
+}
+
 
 /* ============================================================ 批量选择 */
 .batch-bar {

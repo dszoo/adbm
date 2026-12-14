@@ -3,7 +3,7 @@
 const fs = require('fs')
 const path = require('path')
 const { spawn } = require('child_process')
-const { ipcMain, dialog, shell, app, BrowserWindow } = require('electron')
+const { ipcMain, dialog, shell, app, BrowserWindow, nativeImage } = require('electron')
 const adb = require('./adb')
 const store = require('./store')
 const appmeta = require('./appmeta')
@@ -356,6 +356,37 @@ function register(win) {
   handle('lf:open', async (_e, p) => {
     const err = await shell.openPath(p)
     return { error: err }
+  })
+
+  // 悬停缩略图：主进程直接出小图（320px），不走 file:// 也不把原图丢给渲染层
+  handle('lf:thumb', async (_e, p) => {
+    try {
+      const img = await nativeImage.createThumbnailFromPath(p, { width: 320, height: 320 })
+      if (!img || img.isEmpty()) return { dataUrl: '', width: 0, height: 0 }
+      const size = img.getSize()
+      return { dataUrl: img.toDataURL(), width: size.width, height: size.height }
+    } catch (e) {
+      return { dataUrl: '', width: 0, height: 0, error: (e && e.message) || String(e) }
+    }
+  })
+
+  // 本机文件删除：走回收站，不直接 rm
+  handle('lf:delete', async (_e, paths) => {
+    const done = []
+    for (const p of paths || []) {
+      try {
+        const st = fs.statSync(p)
+        if (st.isDirectory()) {
+          done.push({ path: p, ok: false, message: '目录不支持在这里删除' })
+          continue
+        }
+        await shell.trashItem(p)
+        done.push({ path: p, ok: true })
+      } catch (e) {
+        done.push({ path: p, ok: false, message: (e && e.message) || String(e) })
+      }
+    }
+    return done
   })
 
   // ---------------------------------------------------------- 性能与稳定性

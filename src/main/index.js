@@ -678,7 +678,82 @@ async function runFsCheck() {
       'FS_DRAG_QUEUE',
       xfList.slice(-2).map((t) => ({ kind: t.kind, name: t.name, remote: t.remote, state: t.state }))
     )
-    await sleep(1500)
+    // 5) 本机栏双击目录进入：连续两次点击同一条（真实监听器里有 400ms 手动双击判定）
+    const subDir = path.join(work, 'sub011')
+    try {
+      fs.mkdirSync(subDir, { recursive: true })
+    } catch {
+      /* ignore */
+    }
+    await exec(`document.querySelector('#lfPath').value=${JSON.stringify(work)};lfLoad(${JSON.stringify(work)})`)
+    await sleep(800)
+    const dblOut = await exec(
+      `(function(){
+        const pick = () => Array.from(document.querySelectorAll('#lfList .fs-row')).find((r) => r.dataset.name === 'sub011')
+        const first = pick()
+        if (!first) return { err: 'no-sub-row', names: state.lf.entries.map(e=>e.name) }
+        const before = state.lf.path
+        first.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        const second = pick()
+        if (second) second.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        return { before, clicked: !!second }
+      })()`
+    )
+    await sleep(900)
+    const dblPath = await exec('state.lf.path')
+    say('LF_DBLCLICK', { out: dblOut, after: dblPath })
+    say('LF_DBLCLICK_OK', String(dblPath || '').replace(/\\/g, '/').endsWith('/adbtool-fscheck/sub011'))
+
+    // 6) 悬停缩略图：主进程出小图
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    const thumbFile = path.join(work, 'thumb-检查.png')
+    try {
+      fs.writeFileSync(thumbFile, tinyPng)
+    } catch {
+      /* ignore */
+    }
+    const thumbRes = await exec(`api.lf.thumb(${JSON.stringify(thumbFile)})`)
+    const thumbData = thumbRes && thumbRes.ok ? thumbRes.data : null
+    say('LF_THUMB', {
+      ok: !!(thumbData && thumbData.dataUrl),
+      head: thumbData && thumbData.dataUrl ? thumbData.dataUrl.slice(0, 22) : '',
+      error: thumbData ? thumbData.error || '' : ''
+    })
+    say('LF_THUMB_OK', !!(thumbData && String(thumbData.dataUrl || '').startsWith('data:image/')))
+
+    // 7) 本机删除：文件进回收站，目录拒绝
+    const delFile = path.join(work, 'del-检查.txt')
+    try {
+      fs.writeFileSync(delFile, 'x')
+    } catch {
+      /* ignore */
+    }
+    const delRes = await exec(`api.lf.remove([${JSON.stringify(delFile)}, ${JSON.stringify(subDir)}])`)
+    const delRows = delRes && delRes.ok ? delRes.data : []
+    say('LF_DELETE', delRows)
+    say(
+      'LF_DELETE_OK',
+      delRows.some((x) => x.path === delFile && x.ok) &&
+        !fs.existsSync(delFile) &&
+        delRows.some((x) => x.path === subDir && !x.ok)
+    )
+
+    // 8) 手机文件预览：副标题不能是 HTML，正文里得有 img
+    await exec(
+      `previewRemote({ name: ${JSON.stringify(renamed)}, path: ${JSON.stringify(remoteDir + '/' + renamed)} })`
+    )
+    await sleep(700)
+    const pv = await exec(
+      "({ sub: document.querySelector('#utilSub').textContent, body: document.querySelector('#utilBody').innerHTML.slice(0,48), open: !document.querySelector('#utilDrawer').classList.contains('hidden') })"
+    )
+    say('LV_PREVIEW', pv)
+    say('LV_PREVIEW_OK', !!pv && !String(pv.sub).includes('<') && String(pv.body).includes('<img'))
+    await exec('closeUtil()')
+
+    await sleep(1200)
     const shotPng = await win.webContents.capturePage()
     const shotPath = path.join(app.getPath('temp'), 'adbtool-st-fs.png')
     fs.writeFileSync(shotPath, shotPng.toPNG())
