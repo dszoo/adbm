@@ -234,11 +234,51 @@ function detail(name) {
 }
 
 /**
+ * 隐藏窗口拉起一个控制台程序。
+ * 为什么不能直接 spawn：emulator.exe 会再拉起 qemu-system-*.exe，Node 的 windowsHide 只作用于
+ * 直接子进程，qemu 会自己申请一个新控制台，Win11 默认终端是 Windows Terminal，于是弹出一个黑框。
+ * 这里用 WScript.Shell.Run(cmd, 0, False)：控制台以 SW_HIDE 创建，qemu 继承这个隐藏控制台，全程无窗口。
+ * cscript 不可用时退回 PowerShell 的 -WindowStyle Hidden，再不行才直接 spawn。
+ */
+function hiddenLaunch(exe, args, env, cwd) {
+  const quote = (s) => (/[\s"]/.test(s) ? '"' + String(s).replace(/"/g, '\\"') + '"' : String(s))
+  const cmdLine = [quote(exe), ...args.map(quote)].join(' ')
+  const sys32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+  const cscript = path.join(sys32, 'cscript.exe')
+  if (isFile(cscript)) {
+    // UTF-16LE + BOM，SDK 路径里有中文也不会乱码
+    const vbs = path.join(os.tmpdir(), 'adbtool-emu-launch.vbs')
+    const body =
+      'Set sh = CreateObject("WScript.Shell")\r\n' +
+      `sh.CurrentDirectory = "${cwd.replace(/"/g, '""')}"\r\n` +
+      `sh.Run "${cmdLine.replace(/"/g, '""')}", 0, False\r\n`
+    fs.writeFileSync(vbs, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body, 'utf16le')]))
+    const c = spawn(cscript, ['//nologo', '//B', vbs], { windowsHide: true, stdio: 'ignore', env })
+    c.unref()
+    return { pid: c.pid, launcher: 'wscript' }
+  }
+  const ps = path.join(sys32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  if (isFile(ps)) {
+    const list = args.map((a) => "'" + String(a).replace(/'/g, "''") + "'").join(',')
+    const cmd = `Start-Process -FilePath '${exe.replace(/'/g, "''")}' -ArgumentList ${list} -WorkingDirectory '${cwd.replace(
+      /'/g,
+      "''"
+    )}' -WindowStyle Hidden`
+    const c = spawn(ps, ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, stdio: 'ignore', env })
+    c.unref()
+    return { pid: c.pid, launcher: 'powershell' }
+  }
+  const c = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: true, env })
+  c.unref()
+  return { pid: c.pid, launcher: 'spawn' }
+}
+
+/**
  * 启动模拟器。opts = { headless, cold, wipe }，兼容旧的字符串写法
  *   headless: 不弹模拟器窗口（-no-window），画面用「投屏」页看
  *   cold: 不加载快照（-no-snapshot-load）
  *   wipe: 清数据启动（-wipe-data）
- * 用独立进程拉起并 windowsHide，避免多弹一个命令行窗口；关掉本工具不影响模拟器运行。
+ * 一律隐藏窗口拉起（连命令行黑框也不弹）；用独立进程，关掉本工具不影响模拟器运行。
  */
 function start(name, opts) {
   const avd = safeName(name)
@@ -249,16 +289,11 @@ function start(name, opts) {
   if (o.cold) args.push('-no-snapshot-load')
   if (o.wipe) args.push('-wipe-data')
   if (o.headless) args.push('-no-window')
-  const child = spawn(exe, args, {
-    cwd: path.dirname(exe),
-    detached: true,
-    stdio: 'ignore',
-    // emulator.exe 是控制台子系统程序，不加这个每启动一次就多一个黑框命令行窗口
-    windowsHide: true,
-    env: { ...process.env, ANDROID_SDK_ROOT: sdkPath() }
-  })
-  child.unref()
-  return { name: avd, pid: child.pid, args, headless: !!o.headless, cold: !!o.cold, wipe: !!o.wipe }
+  const env = { ...process.env, ANDROID_SDK_ROOT: sdkPath() }
+  const cwd = path.dirname(exe)
+  // 带模拟器窗口启动时，只隐藏命令行；模拟器自己的界面窗口照常显示
+  const r = hiddenLaunch(exe, args, env, cwd)
+  return { name: avd, pid: r.pid, launcher: r.launcher, args, headless: !!o.headless, cold: !!o.cold, wipe: !!o.wipe }
 }
 
 async function stop(name) {

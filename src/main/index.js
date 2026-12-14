@@ -489,7 +489,13 @@ async function runEmuCheck() {
         if (seen.tab === 'mirror' && seen.img === true) break
       }
       say('EMU_BOOT_RESULT', seen)
-      await sleep(4000)
+      await sleep(14000)
+      say(
+        'EMU_BOOT_AFTER',
+        await exec(
+          "({tab: state.tab, on: mirror.on, fps: mirror.fps, img: !document.querySelector('#mirrorImg').classList.contains('hidden'), empty: !document.querySelector('#mirrorEmpty').classList.contains('hidden'), stat: document.querySelector('#mvStat') ? document.querySelector('#mvStat').textContent : '', log: Array.from(document.querySelectorAll('#mvLog div')).map(d=>d.textContent).slice(-4)})"
+        )
+      )
       const shot2 = await win.webContents.capturePage()
       const p2 = path.join(app.getPath('temp'), 'adbtool-st-emu-mirror.png')
       fs.writeFileSync(p2, shot2.toPNG())
