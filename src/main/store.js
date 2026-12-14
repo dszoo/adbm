@@ -13,6 +13,7 @@ let data = {
     autoReconnect: true,
     logcatBuffer: 3000,
     shotDir: '',
+    uploadDir: '/sdcard/Download',
     defaultAppFilter: 'third',
     perfInterval: 2000,
     lastTab: 'overview'

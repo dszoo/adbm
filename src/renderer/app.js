@@ -458,27 +458,19 @@ function renderDevices() {
     const serial = el.dataset.serial
     el.addEventListener('click', () => selectDevice(serial))
 
-    // 拖 APK 到这个设备上直接安装；非 APK 的文件不接受
+    // 拖文件到这个设备上：APK 安装，其它上传到它的 Download 目录
     el.addEventListener('dragover', (e) => {
       if (!dropHasFiles(e)) return
-      if (dragApkVerdict(e) === false) {
-        // 明确不是 APK：不给放置态、不弹安装提示，光标显示禁止
-        if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
-        el.classList.remove('drop-target')
-        return
-      }
       e.preventDefault()
       e.stopPropagation()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
       el.classList.add('drop-target')
       const d = deviceBySerial(serial)
       const ready = d && d.state === 'device'
-      const suffixed = dragApkVerdict(e) === null
-      $('#dropHintTitle').textContent = ready
-        ? `松手安装${suffixed ? ' APK ' : ''}到 ${d.model || serial}`
-        : '这台设备当前不可用'
+      const [title, sub] = dropHintFor(dragApkVerdict(e), (d && d.model) || serial)
+      $('#dropHintTitle').textContent = ready ? title : '这台设备当前不可用'
       $('#dropHintSub').textContent = d
-        ? (d.addr || serial) + (ready ? (suffixed ? ' · 仅 .apk / .apks / .xapk 会被安装' : '') : ' · ' + (STATE_TEXT[d.state] || d.state))
+        ? (d.addr || serial) + (ready ? (sub ? ' · ' + sub : '') : ' · ' + (STATE_TEXT[d.state] || d.state))
         : ''
       $('#dropHint').classList.remove('hidden')
     })
@@ -490,9 +482,7 @@ function renderDevices() {
       el.classList.remove('drop-target')
       document.body.classList.remove('file-drop-active')
       $('#dropHint').classList.add('hidden')
-      const paths = pathsFromFileList(e.dataTransfer.files).filter(isApkPath)
-      if (!paths.length) return toast(NOT_APK_TIP, 'warn')
-      await installTo(serial, paths)
+      await dropFilesToDevice(serial, pathsFromFileList(e.dataTransfer.files))
     })
   })
 }
@@ -642,6 +632,18 @@ function openSettings() {
     </div>
     <div class="drawer-sec">
       <div class="drawer-sec-title">文件与截图</div>
+      <div class="set-row set-row-col">
+        <div>
+          <div class="set-name">拖文件时的默认上传目录</div>
+          <div class="set-desc">拖到设备列表 / 投屏画面的非 APK 文件都传到这个手机目录；拖到「文件」页里的某个目录行则传到那一层</div>
+        </div>
+        <div class="set-acts" style="width:100%">
+          <input class="input mono" id="setUploadDir" spellcheck="false" style="flex:1 1 auto; min-width:0"
+            placeholder="${DEFAULT_UPLOAD_DIR}" value="${esc(s.uploadDir || '')}" />
+          <button class="btn ghost tiny" id="setUploadDirSave">保存</button>
+          <button class="btn ghost tiny" id="setUploadDirReset">默认</button>
+        </div>
+      </div>
       <div class="set-row">
         <div>
           <div class="set-name">截图保存目录</div>
@@ -792,6 +794,25 @@ function openSettings() {
     setSetting('autoReconnect', e.target.checked)
     $('#autoReconnect').checked = e.target.checked
   })
+  const saveUploadDir = async () => {
+    const input = $('#setUploadDir')
+    const raw = String(input.value || '').trim()
+    const norm = raw ? '/' + raw.replace(/^\/+/, '').replace(/\/+$/, '') : DEFAULT_UPLOAD_DIR
+    if (raw && norm === '/') return toast('目录至少要有一层，例如 /sdcard/Download', 'error')
+    await setSetting('uploadDir', norm === DEFAULT_UPLOAD_DIR ? '' : norm)
+    input.value = norm === DEFAULT_UPLOAD_DIR ? '' : norm
+    toast('拖文件默认上传到 ' + uploadDir(), 'success')
+  }
+  $('#setUploadDirSave').addEventListener('click', saveUploadDir)
+  $('#setUploadDir').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveUploadDir()
+    if (e.key === 'Escape') e.target.value = state.settings.uploadDir || ''
+  })
+  $('#setUploadDirReset').addEventListener('click', async () => {
+    await setSetting('uploadDir', '')
+    $('#setUploadDir').value = ''
+    toast('已改回 ' + DEFAULT_UPLOAD_DIR, 'success')
+  })
   $('#setShotDirPick').addEventListener('click', async () => {
     const r = await api.fs.pickDir()
     if (!r.ok) return toast('选择失败：' + r.error, 'error')
@@ -821,8 +842,8 @@ function openSettings() {
   })
   $('#setCfgReset').addEventListener('click', () => {
     if (!confirm('恢复默认设置？不会删除已保存的设备和连接历史。')) return
-    ;['autoReconnect', 'defaultAppFilter', 'perfInterval', 'shotDir'].forEach((k) => {
-      const def = { autoReconnect: true, defaultAppFilter: 'third', perfInterval: 2000, shotDir: '' }[k]
+    ;['autoReconnect', 'defaultAppFilter', 'perfInterval', 'shotDir', 'uploadDir'].forEach((k) => {
+      const def = { autoReconnect: true, defaultAppFilter: 'third', perfInterval: 2000, shotDir: '', uploadDir: '' }[k]
       setSetting(k, def)
     })
     state.appFilter = 'third'
@@ -1872,12 +1893,56 @@ function dragApkVerdict(e) {
   return null
 }
 
-const NOT_APK_TIP = '只有 APK（.apk / .apks / .xapk）能拖到设备上安装，其它文件请拖到「文件」页上传'
+const DEFAULT_UPLOAD_DIR = '/sdcard/Download'
 
-/** 光标在「只收 APK」的区域（设备行 / 投屏画面）且能确定拖的不是 APK → 整窗拒绝这次放置 */
-function apkDropZoneRejects(e) {
-  const zone = e.target && e.target.closest && e.target.closest('.dev-item, #mirrorStage')
-  return !!zone && dragApkVerdict(e) === false
+/** 拖文件时的默认上传目录，可在 设置 → 文件与截图 里改 */
+function uploadDir() {
+  const raw = String((state.settings && state.settings.uploadDir) || '').trim()
+  const dir = raw || DEFAULT_UPLOAD_DIR
+  const norm = '/' + dir.replace(/^\/+/, '').replace(/\/+$/, '')
+  return norm === '/' ? DEFAULT_UPLOAD_DIR : norm
+}
+
+/** 目录名的短标签，用来拼提示文案（/sdcard/Download → Download） */
+function uploadDirLabel() {
+  const d = uploadDir()
+  const last = d.split('/').filter(Boolean).pop()
+  return last && last !== 'sdcard' ? last : d
+}
+
+/**
+ * 拖到设备上（设备行 / 投屏画面）的统一处置：
+ * - APK（.apk / .apks / .xapk）→ 安装
+ * - 其它文件 → 上传到这台设备的默认上传目录（设置里可改，默认 /sdcard/Download）
+ */
+async function dropFilesToDevice(serial, paths) {
+  const list = (paths || []).filter(Boolean)
+  if (!list.length) return
+  const d = deviceBySerial(serial)
+  if (!d) return toast('设备已断开', 'error')
+  if (d.state !== 'device') return toast(`设备未就绪（${STATE_TEXT[d.state] || d.state}），无法继续`, 'error')
+  const name = d.model || serial
+  const dir = uploadDir()
+  const apks = list.filter(isApkPath)
+  const others = list.filter((p) => !isApkPath(p))
+  if (others.length) {
+    try {
+      await api.fs.mkdir(serial, dir)
+    } catch {
+      /* 目录一般已存在，建不出来就让 push 自己报错 */
+    }
+    const r = await api.xf.push(serial, others, dir)
+    if (!r.ok) toast('上传失败：' + r.error, 'error')
+    else toast(`已加入上传队列：${others.length} 个 → ${name} 的 ${dir}`, 'success')
+  }
+  if (apks.length) await installTo(serial, apks)
+}
+
+/** 拖拽悬停时的提示文案（悬停阶段拿不到文件名，只能按 MIME 猜个大概） */
+function dropHintFor(verdict, name) {
+  if (verdict === true) return [`松手安装到 ${name}`, '']
+  if (verdict === false) return [`松手上传到 ${name} 的 ${uploadDirLabel()}`, '']
+  return [`松手到 ${name}`, `APK 会安装，其它文件传到 ${uploadDir()}`]
 }
 
 /** 把一批本地 apk 安装到指定设备，逐个执行并回报进度 */
@@ -2003,7 +2068,7 @@ function bindFileDrop() {
     if (!dropHasFiles(e)) return
     depth++
     document.body.classList.add('file-drop-active')
-    showHint('松开鼠标即可开始', '拖到左侧「已连接设备」= 安装 APK；拖进「文件」页 = 上传到手机')
+    showHint('松开鼠标即可开始', `拖到左侧「已连接设备」= APK 安装，其它文件传到 ${uploadDirLabel()}；拖进「文件」页 = 传到指定目录`)
   })
   window.addEventListener('dragleave', (e) => {
     if (!dropHasFiles(e)) return
@@ -2012,12 +2077,6 @@ function bindFileDrop() {
   })
   window.addEventListener('dragover', (e) => {
     if (!dropHasFiles(e)) return
-    // 悬停在设备行上、且能确定拖的不是 APK：整个窗口都不接受这次放置（光标显示禁止）
-    if (apkDropZoneRejects(e)) {
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
-      hideHint()
-      return
-    }
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
   })
@@ -2026,26 +2085,19 @@ function bindFileDrop() {
     e.preventDefault()
     const onDevice = e.target && e.target.closest && e.target.closest('.dev-item')
     const onFs = e.target && e.target.closest && e.target.closest('#fsList')
+    const onStage = e.target && e.target.closest && e.target.closest('#mirrorStage')
     reset()
-    if (onDevice || onFs) return // 设备行 / 文件列表自己处理
+    if (onDevice || onFs || onStage) return // 设备行 / 文件列表 / 投屏画面自己处理
     const paths = pathsFromFileList(e.dataTransfer.files)
     if (!paths.length) return
     if (paths.some(isApkPath)) {
       toast('把 APK 拖到左侧「已连接设备」里的目标手机上才会安装', 'error')
     } else {
-      toast('拖到左侧设备可安装 APK，拖进「文件」页可上传到手机', 'error')
+      toast(`拖到左侧设备会上传到它的 ${uploadDir()}，拖进「文件」页可上传到指定文件夹`, 'error')
     }
   })
   // 防止文件被拖进窗口时跳转页面
-  window.addEventListener('dragover', (e) => {
-    if (!dropHasFiles(e)) return e.preventDefault()
-    // 悬停在设备行 / 投屏画面上、且能确定不是 APK：放行到默认行为（上面那次已判定不接受）
-    if (apkDropZoneRejects(e)) {
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
-      return
-    }
-    e.preventDefault()
-  })
+  window.addEventListener('dragover', (e) => e.preventDefault())
   window.addEventListener('drop', (e) => e.preventDefault())
 }
 
@@ -2397,7 +2449,7 @@ async function xfPushToDevice(paths, targetDir) {
   if (!d) return
   const list = (paths || lfSelPaths()).filter(Boolean)
   if (!list.length) return toast('先在本机栏里点选要上传的文件', 'error')
-  const dir = targetDir || state.fs.path
+  const dir = targetDir || state.fs.path || uploadDir()
   if (!dir) return toast('手机栏还没有定位到目录', 'error')
   const r = await api.xf.push(d.serial, list, dir)
   if (!r.ok) return toast('上传失败：' + r.error, 'error')
@@ -4398,17 +4450,18 @@ function bindMirror() {
     })
   })
 
-  // 把 APK 拖到画面上 = 直接装；非 APK 不接受
+  // 把文件拖到画面上：APK 直接装，其它上传到这台设备的 Download
   stage.addEventListener('dragover', (e) => {
     if (!dropHasFiles(e)) return
-    if (dragApkVerdict(e) === false) {
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
-      stage.classList.remove('drop-target')
-      return
-    }
     e.preventDefault()
     e.stopPropagation()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
     stage.classList.add('drop-target')
+    const target = deviceBySerial(mirror.serial) || deviceBySerial(state.current) || {}
+    const [title, sub] = dropHintFor(dragApkVerdict(e), target.model || target.serial || '这台设备')
+    $('#dropHintTitle').textContent = title
+    $('#dropHintSub').textContent = sub
+    $('#dropHint').classList.remove('hidden')
   })
   stage.addEventListener('dragleave', () => stage.classList.remove('drop-target'))
   stage.addEventListener('drop', async (e) => {
@@ -4418,10 +4471,8 @@ function bindMirror() {
     stage.classList.remove('drop-target')
     document.body.classList.remove('file-drop-active')
     $('#dropHint').classList.add('hidden')
-    const paths = pathsFromFileList(e.dataTransfer.files).filter(isApkPath)
-    if (!paths.length) return toast(NOT_APK_TIP, 'warn')
-    if (!mirror.on) return toast('先开始投屏再拖 APK', 'error')
-    await installTo(mirror.serial, paths)
+    if (!mirror.on) return toast('先开始投屏再拖文件', 'error')
+    await dropFilesToDevice(mirror.serial, pathsFromFileList(e.dataTransfer.files))
   })
 
   // 虚拟按键
