@@ -4041,6 +4041,8 @@ function mirrorUiSync() {
   // scrcpy 投屏时：间隔 / 缩放 是截图流专用的，界面收起来，别让人以为是 scrcpy 的开关
   const pane = $('#pane-mirror')
   if (pane) pane.classList.toggle('scrcpy-mode', !!scEmbed.pid)
+  // 原生子窗口会盖住投屏区，toast 得挪到右侧侧栏那一列去，否则提示会被它遮住
+  document.body.classList.toggle('scrcpy-live', !!scEmbed.pid)
   scrcpyIcon()
 }
 
@@ -5413,7 +5415,7 @@ async function emuDetail(name) {
     ['数据分区', d.disk],
     ['GPU', d.gpu],
     ['启动方式', d.snapshot && d.snapshot.coldBoot ? '冷启动' : d.snapshot && d.snapshot.fastBoot ? '快速启动' : ''],
-    ['运行实例', d.serial || '未运行'],
+    ['运行实例', d.running ? `${d.serial || '运行中'}（运行中）` : '未运行'],
     ['AVD 目录', d.dir]
   ].filter(([, v]) => v !== '' && v != null)
   openUtil(

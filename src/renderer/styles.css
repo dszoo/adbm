@@ -356,6 +356,17 @@ select.input {
 .btn.danger:hover {
   background: rgba(255, 95, 95, 0.16);
 }
+/* 橘黄：强调「往手机里送东西」这类带副作用的操作 */
+.btn.amber {
+  color: #ffc267;
+  border-color: rgba(255, 178, 58, 0.45);
+  background: rgba(255, 178, 58, 0.1);
+}
+.btn.amber:hover:not(:disabled) {
+  color: #ffd28f;
+  border-color: rgba(255, 178, 58, 0.7);
+  background: rgba(255, 178, 58, 0.18);
+}
 
 /* ============================================================ 配对区 */
 .pair-box {
@@ -1214,6 +1225,19 @@ select.input {
   gap: 8px;
   z-index: 999;
   pointer-events: none;
+}
+/* scrcpy 画面是真正的原生子窗口，永远压在网页之上：toast 只要落进投屏区就会被它遮住。
+   投屏时把 toast 收窄到右侧操作栏那一列（纯 DOM 区域），就再也不会被遮。 */
+body.scrcpy-live .toasts {
+  right: 16px;
+  max-width: 214px;
+}
+body.scrcpy-live .toast {
+  min-width: 0;
+  max-width: 214px;
+  padding: 8px 10px;
+  font-size: 12px;
+  word-break: break-all;
 }
 .toast {
   min-width: 200px;
@@ -2450,10 +2474,9 @@ body.file-drop-active .app-shell {
   line-height: 1.7;
 }
 .ms-log {
-  margin-top: 4px;
-  flex: 1;
+  margin-top: auto;
+  flex: 1 1 auto;
   min-height: 60px;
-  max-height: 140px;
   overflow-y: auto;
   font-size: 11px;
   color: #8b9ab2;

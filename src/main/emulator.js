@@ -216,7 +216,7 @@ async function list() {
   return { ...info(), avds: out }
 }
 
-function detail(name) {
+async function detail(name) {
   const a = readAvd(safeName(name))
   let conf = {}
   try {
@@ -224,7 +224,11 @@ function detail(name) {
   } catch {
     conf = {}
   }
-  return { ...a, conf }
+  // 运行状态要在这一刻现查 adb：AVD 的 config.ini 里没有「现在跑没跑」这件事，
+  // 不查就只能显示「未运行」，和列表上的「运行中」自相矛盾。
+  const map = await runningMap()
+  const serial = map[a.name] || ''
+  return { ...a, conf, serial, running: !!serial }
 }
 
 /**
