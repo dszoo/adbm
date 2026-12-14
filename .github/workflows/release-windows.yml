@@ -1,7 +1,7 @@
 name: Release Windows Installer
 
 # 触发方式
-# 1) 推 tag（推荐）：git tag v0.4.0 && git push origin v0.4.0  → 自动打包 + 建 Release
+# 1) 推 tag（推荐）：git tag v0.4.0 && git push origin v0.4.0 → 自动打包 + 发布正式 Release
 # 2) 手动：Actions 页面点 Run workflow，只产出构建产物（不建 Release）
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
   build:
     name: 打包 Windows 安装包
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       # 没买代码签名证书，明确关掉自动发现，避免 electron-builder 因找不到证书报错
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -59,7 +59,11 @@ jobs:
           done
 
       - name: 打包（NSIS 安装包 + 便携版）
-        run: npm run dist
+        # --publish never 是必须的：CI 上 electron-builder 会「隐式发布」（日志里打印
+        # Implicit publishing triggered by CI detection），一旦走到发布分支就去构造
+        # GitHub 发布器并索要 GH_TOKEN，报 "GitHub Personal Access Token is not set ..."。
+        # 打包只产出文件，发布交给最后一步用仓库自带的 GITHUB_TOKEN 完成。
+        run: npm run dist -- --publish never
 
       - name: 检查产物
         shell: bash
@@ -80,19 +84,32 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 创建 / 更新 Release
+      - name: 发布 Release
         if: github.ref_type == 'tag'
         shell: bash
         env:
+          # 用每次运行自动签发的 GITHUB_TOKEN，不需要自备 PAT
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
+          # 只把真实存在的文件递给 gh：* 没匹配到时会保留字面量，直接传会被 gh 当成路径
+          FILES=()
+          for f in dist/*.exe dist/*.yml dist/*.blockmap; do
+            [ -f "$f" ] && FILES+=("$f")
+          done
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "dist 下没有任何产物，无法发布"
+            exit 1
+          fi
+          echo "准备上传：${FILES[*]}"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.exe dist/*.yml --clobber
+            # tag 重跑：覆盖同名文件，并把之前遗留的草稿转成正式发布
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+            gh release edit "$TAG" --draft=false
           else
-            # 先建成 draft，确认安装包能装再手动 Publish
-            gh release create "$TAG" dist/*.exe dist/*.yml \
+            gh release create "$TAG" "${FILES[@]}" \
               --title "ADB 手机管家 $TAG" \
               --generate-notes \
-              --draft
+              --latest
           fi
+          echo "已发布：${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG"
