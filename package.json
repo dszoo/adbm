@@ -1,0 +1,67 @@
+{
+  "name": "adb-manager",
+  "productName": "ADB 手机管家",
+  "version": "0.3.1",
+  "description": "Windows ADB 手机管理工具（无线调试优先 / 设备+应用管理 / 投屏 / 文件 / 性能 / 工具与测试报告）",
+  "main": "src/main/index.js",
+  "author": "Chris",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64",
+    "dist:portable": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "com.chris.adbmanager",
+    "productName": "ADB 手机管家",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "src/**/*",
+      "resources/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/platform-tools",
+        "to": "platform-tools",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "ADB手机管家-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "ADB手机管家-${version}-绿色版.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "ADB 手机管家"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

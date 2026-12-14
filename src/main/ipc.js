@@ -1,0 +1,601 @@
+'use strict'
+
+const fs = require('fs')
+const path = require('path')
+const { spawn } = require('child_process')
+const { ipcMain, dialog, shell, app, BrowserWindow } = require('electron')
+const adb = require('./adb')
+const store = require('./store')
+const appmeta = require('./appmeta')
+const transfer = require('./transfer')
+
+function ok(data) {
+  return { ok: true, data }
+}
+function fail(e) {
+  const msg = e && e.message ? e.message : String(e)
+  return { ok: false, error: msg }
+}
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return ok(await fn(event, ...args))
+    } catch (e) {
+      return fail(e)
+    }
+  })
+}
+
+function shotDir() {
+  const cfg = store.get().settings || {}
+  const dir = cfg.shotDir || path.join(app.getPath('pictures'), 'ADB手机管家')
+  fs.mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+/** scrcpy.exe 查找：设置里指定的 → 随包 resources/scrcpy → PATH */
+function scrcpyPath() {
+  const cfg = store.get().settings || {}
+  const cands = []
+  if (cfg.scrcpyPath) cands.push(cfg.scrcpyPath)
+  if (process.resourcesPath) cands.push(path.join(process.resourcesPath, 'scrcpy', 'scrcpy.exe'))
+  cands.push(path.join(__dirname, '..', '..', 'resources', 'scrcpy', 'scrcpy.exe'))
+  for (const p of cands) {
+    try {
+      if (p && fs.existsSync(p)) return p
+    } catch {
+      /* ignore */
+    }
+  }
+  return ''
+}
+
+function register(win) {
+  transfer.init((list) => {
+    if (win && !win.isDestroyed()) win.webContents.send('xf:update', list)
+  })
+
+  // ---------------------------------------------------------- 基础
+  handle('app:init', async () => {
+    const v = await adb.version()
+    return {
+      adbPath: adb.getAdbPath(),
+      version: v,
+      wireless: store.listWireless(),
+      settings: store.get().settings,
+      configFile: store.getFile()
+    }
+  })
+
+  handle('adb:restart', async () => {
+    await adb.restartServer()
+    const v = await adb.version()
+    return v
+  })
+
+  handle('adb:version', async () => adb.version())
+
+  handle('adb:pickPath', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择 adb.exe',
+      properties: ['openFile'],
+      filters: [{ name: 'adb', extensions: ['exe'] }]
+    })
+    if (res.canceled || !res.filePaths.length) return { canceled: true }
+    const p = res.filePaths[0]
+    adb.setAdbPath(p)
+    store.setAdbPath(p)
+    await adb.startServer()
+    const v = await adb.version()
+    return { canceled: false, path: p, version: v }
+  })
+
+  // ---------------------------------------------------------- 设备
+  handle('devices:list', async () => {
+    const r = await adb.listDevices()
+    return r.devices
+  })
+
+  handle('device:info', async (_e, serial) => adb.deviceInfo(serial))
+
+  handle('device:reboot', async (_e, serial, mode) => {
+    const r = await adb.reboot(serial, mode)
+    return { message: ((r.stdout || '') + (r.stderr || '')).trim() }
+  })
+
+  // ---------------------------------------------------------- 无线调试（第一优先级）
+  handle('wireless:scan', async () => adb.scanMdns())
+
+  handle('wireless:pair', async (_e, { host, port, code, pairPort }) => {
+    const r = await adb.pair(host, port || pairPort, code)
+    return r
+  })
+
+  handle('wireless:connect', async (_e, { host, port, label }) => {
+    const r = await adb.connect(host, port)
+    if (r.success) {
+      store.upsertWireless({
+        host,
+        port,
+        label: label || '',
+        lastConnected: Date.now(),
+        autoReconnect: true
+      })
+    }
+    store.addHistory({ host, port, target: r.target, success: r.success, reason: r.reason, label })
+    return r
+  })
+
+  handle('wireless:disconnect', async (_e, { host, port }) => {
+    const r = await adb.disconnect(host, port)
+    return r
+  })
+
+  handle('wireless:enableTcpip', async (_e, serial, port) => adb.enableTcpip(serial, port))
+
+  handle('wireless:list', async () => store.listWireless())
+
+  handle('wireless:save', async (_e, entry) => store.upsertWireless(entry))
+
+  handle('wireless:remove', async (_e, id) => store.removeWireless(id))
+
+  handle('wireless:touch', async (_e, id, patch) => store.touchWireless(id, patch))
+
+  handle('wireless:label', async (_e, id, patch) => store.labelWireless(id, patch))
+
+  handle('wireless:history', async () => store.listHistory())
+
+  handle('wireless:clearHistory', async () => store.clearHistory())
+
+  // ---------------------------------------------------------- 设置 / 诊断
+  handle('settings:get', async () => store.get().settings)
+
+  handle('settings:set', async (_e, key, value) => store.setSetting(key, value))
+
+  handle('device:latency', async (_e, serial) => adb.latency(serial))
+
+  handle('diag:run', async () => adb.diagnose())
+
+  handle('diag:log', async () => adb.getCmdLog())
+
+  handle('diag:logClear', async () => {
+    adb.clearCmdLog()
+    return []
+  })
+
+  handle('diag:replay', async (_e, id) => adb.replayCmd(id))
+
+  // ---------------------------------------------------------- 应用
+  handle('apps:list', async (_e, serial) => adb.listAppsFast(serial))
+
+  handle('apps:meta', async (_e, serial) => adb.appsMeta(serial))
+
+  handle('apps:pickAndInstall', async (_e, serial) => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择要安装的应用包',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Android 应用包', extensions: ['apk', 'apks', 'xapk'] }]
+    })
+    if (res.canceled || !res.filePaths.length) return { canceled: true }
+    const results = await adb.installApk(serial, res.filePaths)
+    return { canceled: false, results }
+  })
+
+  handle('apps:install', async (_e, serial, files, opts) => adb.installApk(serial, files, opts || {}))
+
+  handle('apps:detail', async (_e, serial, pkg) => adb.appDetail(serial, pkg))
+
+  // 中文名 / 图标：按需解析 + 本地缓存
+  handle('apps:names', async (_e, serial, pkg, vc) =>
+    appmeta.resolve(serial, pkg, vc, (p) => {
+      if (win && !win.isDestroyed()) win.webContents.send('appmeta:progress', { pkg, ...p })
+    })
+  )
+
+  handle('apps:namesCache', async () => {
+    const idx = appmeta.list()
+    const out = {}
+    for (const pkg of Object.keys(idx)) {
+      const hit = appmeta.cacheGet(pkg)
+      out[pkg] = { label: (hit && hit.label) || idx[pkg].label || '', icon: (hit && hit.icon) || '', vc: idx[pkg].vc }
+    }
+    return out
+  })
+
+  handle('apps:namesClear', async () => appmeta.clearCache())
+
+  handle('apps:aaptInfo', async () => ({ aapt: appmeta.getAapt() }))
+
+  handle('apps:action', async (_e, serial, pkg, action) => adb.appAction(serial, pkg, action))
+
+  handle('apps:export', async (_e, serial, pkg) => {
+    const dir = path.join(app.getPath('downloads'), 'ADB手机管家-APK')
+    const saved = await adb.exportApk(serial, pkg, dir)
+    return { saved, dir }
+  })
+
+  // ---------------------------------------------------------- 文件管理
+  handle('file:list', async (_e, serial, remote) => adb.listDir(serial, remote))
+
+  handle('file:mkdir', async (_e, serial, remote) => adb.fsMkdir(serial, remote))
+
+  handle('file:rename', async (_e, serial, from, to) => adb.fsRename(serial, from, to))
+
+  handle('file:delete', async (_e, serial, paths) => adb.fsDelete(serial, paths))
+
+  handle('file:pull', async (_e, serial, items, localDir) => {
+    const dir = localDir || path.join(app.getPath('downloads'), 'ADB手机管家-文件')
+    return adb.pullItems(serial, items, dir)
+  })
+
+  handle('file:push', async (_e, serial, locals, remoteDir) => adb.pushFiles(serial, locals, remoteDir))
+
+  handle('file:du', async (_e, serial, remote) => adb.dirSize(serial, remote))
+
+  handle('file:stat', async (_e, serial, remote) => adb.fileStat(serial, remote))
+
+  handle('file:pickUploads', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择要上传到手机的本地文件',
+      properties: ['openFile', 'multiSelections']
+    })
+    if (res.canceled) return { canceled: true, files: [] }
+    return { canceled: false, files: res.filePaths }
+  })
+
+  handle('file:pickDir', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择下载保存目录',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (res.canceled || !res.filePaths.length) return { canceled: true }
+    return { canceled: false, dir: res.filePaths[0] }
+  })
+
+  handle('file:openLocal', async (_e, p) => {
+    await shell.openPath(p)
+    return { ok: true }
+  })
+
+  // ---------------------------------------------------------- 传输队列
+  handle('xf:list', async () => transfer.list())
+
+  handle('xf:push', async (_e, serial, locals, remoteDir) => {
+    const ids = []
+    for (const f of locals || []) {
+      ids.push(
+        transfer.add({
+          kind: 'push',
+          serial,
+          local: f,
+          remote: remoteDir,
+          name: path.basename(f),
+          size: transfer.localSize(f)
+        })
+      )
+    }
+    return { ids }
+  })
+
+  handle('xf:pull', async (_e, serial, items, localDir) => {
+    const dir = localDir || path.join(app.getPath('downloads'), 'ADB手机管家-文件')
+    fs.mkdirSync(dir, { recursive: true })
+    const ids = []
+    for (const it of items || []) {
+      let size = Number(it.size) || 0
+      if (!size && !it.dir) {
+        try {
+          size = await adb.fileSize(serial, it.remote)
+        } catch {
+          size = 0
+        }
+      }
+      ids.push(
+        transfer.add({
+          kind: 'pull',
+          serial,
+          local: dir,
+          remote: it.remote,
+          name: it.name || path.basename(String(it.remote || '')),
+          size
+        })
+      )
+    }
+    return { ids, dir }
+  })
+
+  handle('xf:cancel', async (_e, id) => transfer.cancel(id))
+  handle('xf:retry', async (_e, id) => transfer.retry(id))
+  handle('xf:clearDone', async () => transfer.clearDone())
+  handle('xf:clearAll', async () => transfer.clearAll())
+
+  // ---------------------------------------------------------- 本机文件（双栏左半边）
+  handle('lf:home', async () => ({
+    home: app.getPath('home'),
+    downloads: app.getPath('downloads'),
+    pictures: app.getPath('pictures'),
+    desktop: app.getPath('desktop'),
+    docs: app.getPath('documents')
+  }))
+
+  handle('lf:list', async (_e, dir) => {
+    const p = dir || app.getPath('downloads')
+    const items = fs.readdirSync(p, { withFileTypes: true })
+    const out = []
+    for (const d of items) {
+      try {
+        const st = fs.statSync(path.join(p, d.name))
+        out.push({
+          name: d.name,
+          dir: st.isDirectory(),
+          size: st.isDirectory() ? 0 : st.size,
+          mtime: new Date(st.mtimeMs).toLocaleString('zh-CN', { hour12: false })
+        })
+      } catch {
+        /* 读不到就跳过（权限/被占用） */
+      }
+    }
+    out.sort((a, b) => (a.dir !== b.dir ? (a.dir ? -1 : 1) : a.name.localeCompare(b.name, 'zh-CN', { numeric: true })))
+    return { path: p, entries: out }
+  })
+
+  handle('lf:mkdir', async (_e, dir) => {
+    fs.mkdirSync(dir, { recursive: true })
+    return true
+  })
+
+  handle('lf:reveal', async (_e, p) => {
+    shell.showItemInFolder(p)
+    return true
+  })
+
+  handle('lf:open', async (_e, p) => {
+    const err = await shell.openPath(p)
+    return { error: err }
+  })
+
+  // ---------------------------------------------------------- 性能与稳定性
+  handle('perf:sample', async (_e, serial) => adb.perfSample(serial))
+
+  handle('perf:procs', async (_e, serial, limit) => adb.perfProcs(serial, limit))
+
+  handle('perf:crashes', async (_e, serial) => adb.crashList(serial))
+  handle('perf:anrs', async (_e, serial) => adb.anrList(serial))
+  handle('perf:gfxReset', async (_e, serial, pkg) => adb.gfxReset(serial, pkg))
+  handle('perf:gfx', async (_e, serial, pkg) => adb.gfxinfo(serial, pkg))
+  handle('perf:appProc', async (_e, serial, pkg) => adb.appProcStat(serial, pkg))
+  handle('perf:coldStart', async (_e, serial, pkg) => adb.coldStart(serial, pkg))
+
+  handle('perf:kill', async (_e, serial, pkg) => {
+    if (!/^[a-zA-Z][\w.]*$/.test(pkg)) throw new Error('包名不合法')
+    const r = await adb.execShell(serial, `am force-stop ${pkg}`)
+    return { ok: r.ok, out: r.out }
+  })
+
+  handle('perf:report', async (_e, serial) => {
+    const rep = await adb.envReport(serial)
+    const dir = path.join(app.getPath('downloads'), 'ADB手机管家-报告')
+    fs.mkdirSync(dir, { recursive: true })
+    const safe = rep.stamp.replace(/[: ]/g, '-')
+    const file = path.join(dir, `环境报告-${safe}.md`)
+    fs.writeFileSync(file, rep.text, 'utf8')
+    return { path: file, dir, text: rep.text }
+  })
+
+  // ---------------------------------------------------------- 截图
+  handle('screen:capture', async (_e, serial) => {
+    const buf = await adb.screenshot(serial)
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[-:T]/g, '')
+      .slice(0, 14)
+    const file = path.join(shotDir(), `${serial.replace(/[.:]/g, '_')}_${stamp}.png`)
+    fs.writeFileSync(file, buf)
+    return { path: file, size: buf.length }
+  })
+
+  handle('screen:openFolder', async () => {
+    const dir = shotDir()
+    await shell.openPath(dir)
+    return dir
+  })
+
+  // ---------------------------------------------------------- Logcat
+  handle('logcat:start', async (_e, serial, opts = {}) => {
+    adb.startLogcat(
+      serial,
+      (text) => {
+        if (!win.isDestroyed()) win.webContents.send('logcat:data', { serial, text })
+      },
+      (code, msg) => {
+        if (!win.isDestroyed()) win.webContents.send('logcat:exit', { serial, code, msg })
+      },
+      opts
+    )
+    return true
+  })
+
+  handle('logcat:stop', async (_e, serial) => {
+    adb.stopLogcat(serial)
+    return true
+  })
+
+  handle('logcat:clear', async (_e, serial) => {
+    await adb.clearLogcat(serial)
+    return true
+  })
+
+  handle('logcat:pidOf', async (_e, serial, pkg) => adb.pidOf(serial, pkg))
+
+  // ---------------------------------------------------------- 终端
+  handle('term:exec', async (_e, serial, cmd) => adb.execShell(serial, cmd))
+
+  // ---------------------------------------------------------- 投屏（截图流 + 输入注入）
+  handle('mirror:size', async (_e, serial) => adb.screenSize(serial))
+
+  handle('mirror:frame', async (_e, serial) => {
+    const dir = path.join(app.getPath('temp'), 'adbtool-mirror')
+    fs.mkdirSync(dir, { recursive: true })
+    return adb.mirrorFrameFile(serial, dir)
+  })
+
+  handle('mirror:tap', async (_e, serial, x, y) => adb.inputTap(serial, x, y))
+
+  handle('mirror:swipe', async (_e, serial, p) => adb.inputSwipe(serial, p.x1, p.y1, p.x2, p.y2, p.ms))
+
+  handle('mirror:key', async (_e, serial, key) => adb.inputKey(serial, key))
+
+  handle('mirror:text', async (_e, serial, text) => adb.inputText(serial, text))
+
+  // 可选：本机放了 scrcpy.exe 就拉起官方窗口做高帧率投屏
+  handle('mirror:scrcpyInfo', async () => {
+    const p = scrcpyPath()
+    return { path: p, exists: !!p }
+  })
+
+  handle('mirror:scrcpyPick', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: '选择 scrcpy.exe',
+      properties: ['openFile'],
+      filters: [{ name: 'scrcpy', extensions: ['exe'] }]
+    })
+    if (res.canceled || !res.filePaths.length) return { canceled: true }
+    store.setSetting('scrcpyPath', res.filePaths[0])
+    return { canceled: false, path: res.filePaths[0] }
+  })
+
+  handle('mirror:scrcpyLaunch', async (_e, serial, opts = {}) => {
+    const p = scrcpyPath()
+    if (!p) throw new Error('没找到 scrcpy.exe，先点「指定 scrcpy」选一个')
+    const args = ['-s', serial, `--max-size=${Math.max(480, Number(opts.maxSize) || 1024)}`]
+    if (opts.maxFps) args.push(`--max-fps=${Number(opts.maxFps)}`)
+    if (opts.bitRate) args.push(`--video-bit-rate=${Number(opts.bitRate)}`)
+    if (opts.noAudio) args.push('--no-audio')
+    const child = spawn(p, args, { cwd: path.dirname(p), detached: true, windowsHide: false, stdio: 'ignore' })
+    child.unref()
+    return { pid: child.pid, args }
+  })
+
+  // ---------------------------------------------------------- 录屏
+  handle('rec:start', async (_e, serial, opts) => adb.recordStart(serial, opts || {}))
+
+  handle('rec:status', async (_e, serial) => adb.recordStatus(serial))
+
+  handle('rec:stop', async (_e, serial) => {
+    const r = await adb.recordStop(serial)
+    const dir = path.join(app.getPath('downloads'), 'ADB手机管家-录屏')
+    fs.mkdirSync(dir, { recursive: true })
+    const name = '录屏-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '.mp4'
+    const local = path.join(dir, name)
+    const pull = await adb.run(['-s', serial, 'pull', r.remote, local], { timeout: 300000 })
+    await adb.shell(serial, `rm -f ${r.remote}`)
+    if (!pull.ok) throw new Error('拉回录屏失败：' + ((pull.stderr || '').trim() || '设备上没有文件'))
+    const size = fs.existsSync(local) ? fs.statSync(local).size : 0
+    return { ...r, local, dir, size, name }
+  })
+
+  // ---------------------------------------------------------- Monkey 压测
+  handle('test:monkey', async (_e, serial, opts) => {
+    const r = await adb.monkeyRun(serial, opts || {})
+    const dir = path.join(app.getPath('downloads'), 'ADB手机管家-压测')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `monkey-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}.log`)
+    fs.writeFileSync(file, r.text || '', 'utf8')
+    return { ...r, logPath: file, dir }
+  })
+
+  handle('test:monkeyStop', async (_e, serial) => {
+    const r = await adb.shell(serial, 'pkill -f "monkey" 2>/dev/null; pkill -f "com.android.commands.monkey" 2>/dev/null; true', {
+      timeout: 10000
+    })
+    return { ok: r.ok }
+  })
+
+  // ---------------------------------------------------------- UI 层级
+  handle('ui:dump', async (_e, serial) => adb.uiDump(serial))
+
+  // ---------------------------------------------------------- 存储 / 电池 / 开关
+  handle('store:top', async (_e, serial, dir, limit) => adb.storageTop(serial, dir, limit))
+
+  handle('batt:detail', async (_e, serial) => adb.batteryDetail(serial))
+
+  handle('toggles:get', async (_e, serial) => adb.togglesGet(serial))
+
+  handle('toggles:set', async (_e, serial, key, on) => adb.toggleSet(serial, key, on))
+
+  handle('screen:offTimeout', async (_e, serial, ms) => adb.screenOffTimeout(serial, ms))
+
+  // ---------------------------------------------------------- 文件预览
+  handle('file:preview', async (_e, serial, remote) => {
+    if (!/\.apk$/i.test(remote)) return adb.previewFile(serial, remote)
+    // APK：拉到临时文件交给 aapt2 读元信息
+    const aapt = appmeta.getAapt()
+    const tmp = path.join(app.getPath('temp'), 'adbtool-preview-' + Date.now() + '.apk')
+    const pull = await adb.run(['-s', serial, 'pull', remote, tmp], { timeout: 180000 })
+    if (!pull.ok) throw new Error('APK 拉取失败：' + (pull.stderr || '').trim())
+    let badging = ''
+    if (aapt && fs.existsSync(aapt)) {
+      try {
+        const { execFileSync } = require('child_process')
+        badging = execFileSync(aapt, ['dump', 'badging', tmp], { encoding: 'utf8', timeout: 60000, windowsHide: true })
+      } catch (e) {
+        badging = 'aapt2 解析失败：' + (e.message || '')
+      }
+    } else {
+      badging = '没有 aapt2，无法解析 APK 元信息'
+    }
+    const size = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      /* ignore */
+    }
+    return { kind: 'apk', name: path.basename(remote), size, badging: badging.slice(0, 20000) }
+  })
+
+  // ---------------------------------------------------------- 报告导出
+  handle('report:html', async (_e, serial) => {
+    const { html, stamp } = await adb.fullReport(serial)
+    const dir = path.join(app.getPath('downloads'), 'ADB手机管家-报告')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `测试报告-${String(stamp).replace(/[:/\s]/g, '-')}.html`)
+    fs.writeFileSync(file, html, 'utf8')
+    return { path: file, dir }
+  })
+
+  handle('report:csv', async (_e, serial) => {
+    const { csv, count } = await adb.appCsv(serial)
+    const dir = path.join(app.getPath('downloads'), 'ADB手机管家-报告')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, `应用清单-${new Date().toISOString().slice(0, 10)}.csv`)
+    fs.writeFileSync(file, '\ufeff' + csv, 'utf8')
+    return { path: file, dir, count }
+  })
+
+  // ---------------------------------------------------------- 杂项
+  handle('shell:openPath', async (_e, p) => {
+    const r = await shell.openPath(p)
+    return r
+  })
+
+  handle('shell:showItem', async (_e, p) => {
+    shell.showItemInFolder(p)
+    return true
+  })
+
+  handle('file:saveText', async (_e, payload = {}) => {
+    const res = await dialog.showSaveDialog(win, {
+      title: '保存文件',
+      defaultPath: path.join(app.getPath('documents'), payload.defaultName || 'output.txt'),
+      filters: payload.filters || [
+        { name: '文本文件', extensions: ['txt', 'log'] },
+        { name: '全部文件', extensions: ['*'] }
+      ]
+    })
+    if (res.canceled || !res.filePath) return { canceled: true }
+    fs.writeFileSync(res.filePath, payload.content || '', 'utf8')
+    return { canceled: false, path: res.filePath }
+  })
+}
+
+module.exports = { register }

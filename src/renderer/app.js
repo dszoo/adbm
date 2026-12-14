@@ -1,0 +1,4414 @@
+'use strict'
+
+const $ = (s) => document.querySelector(s)
+const $$ = (s) => Array.from(document.querySelectorAll(s))
+// 注意：preload 通过 contextBridge 暴露的 window.api 是不可配置属性，
+// 这里不能再声明同名 const，直接使用 window.api 的全局绑定即可。
+
+const STATE_TEXT = {
+  device: '在线',
+  offline: '离线',
+  unauthorized: '未授权',
+  authorizing: '等待授权',
+  recovery: 'Recovery',
+  bootloader: 'Bootloader',
+  sideload: 'Sideload',
+  connecting: '连接中',
+  unknown: '未知'
+}
+
+const state = {
+  adbVersion: null,
+  devices: [],
+  current: null,
+  info: null,
+  apps: [],
+  appsMeta: { serial: '', loading: false, done: false },
+  appNames: {},
+  nameFill: { on: false, stop: false, total: 0, done: 0, cur: '' },
+  appFilter: 'third',
+  appQuery: '',
+  batch: { on: false, sel: new Set() },
+  fs: {
+    path: '/sdcard',
+    entries: [],
+    sel: new Set(),
+    loading: false,
+    error: '',
+    serial: '',
+    localDir: '',
+    showHidden: false
+  },
+  saved: [],
+  lf: { path: '', entries: [], sel: new Set(), loading: false, error: '' },
+  xf: [],
+  latency: {},
+  retry: {},
+  settings: {},
+  shots: [],
+  perf: {
+    running: false,
+    timer: null,
+    interval: 2000,
+    last: null,
+    errors: 0,
+    series: { cpu: [], mem: [], batt: [], net: [] },
+    peak: { cpu: 0, mem: 0, battTemp: 0, net: 0 },
+    app: { pkg: '', running: false, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null }
+  },
+  log: {
+    serial: '',
+    running: false,
+    raw: [],
+    paused: false,
+    keyword: '',
+    level: 'V',
+    tag: '',
+    pid: ''
+  }
+}
+
+// ------------------------------------------------------------ 小工具
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function toast(text, type = '') {
+  const el = document.createElement('div')
+  el.className = 'toast ' + type
+  el.textContent = text
+  $('#toasts').appendChild(el)
+  setTimeout(() => {
+    el.style.transition = 'opacity .25s, transform .25s'
+    el.style.opacity = '0'
+    el.style.transform = 'translateY(6px)'
+    setTimeout(() => el.remove(), 260)
+  }, type === 'error' ? 5200 : 3200)
+}
+
+function toFileUrl(p) {
+  const n = String(p).replace(/\\/g, '/')
+  const enc = n
+    .split('/')
+    .map((seg, i) => (i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+    .join('/')
+  return 'file:///' + enc
+}
+
+function timeAgo(ts) {
+  if (!ts) return ''
+  const d = Date.now() - ts
+  if (d < 60000) return '刚刚'
+  if (d < 3600000) return Math.floor(d / 60000) + ' 分钟前'
+  if (d < 86400000) return Math.floor(d / 3600000) + ' 小时前'
+  return Math.floor(d / 86400000) + ' 天前'
+}
+
+function deviceBySerial(serial) {
+  return state.devices.find((d) => d.serial === serial)
+}
+
+function currentDevice() {
+  return deviceBySerial(state.current)
+}
+
+function curSerial() {
+  return state.current
+}
+
+function requireOnline() {
+  const d = currentDevice()
+  if (!d) {
+    toast('先选一台设备', 'error')
+    return null
+  }
+  if (d.state !== 'device') {
+    toast('设备当前状态：' + (STATE_TEXT[d.state] || d.state) + '，无法执行操作', 'error')
+    return null
+  }
+  return d
+}
+
+const PALETTE = ['#e8564b', '#e8a33d', '#3fa86a', '#3d8ee8', '#7a5cf0', '#d0509a', '#2fa3a3', '#8a6bd0']
+function colorFor(s) {
+  let h = 0
+  for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  return PALETTE[h % PALETTE.length]
+}
+
+function letterOf(s) {
+  const seg = String(s).split('.').filter(Boolean).pop() || '?'
+  return seg.slice(0, 1).toUpperCase()
+}
+
+// ------------------------------------------------------------ 右键/更多菜单
+let menuEl = null
+function hideMenu() {
+  if (menuEl) {
+    menuEl.remove()
+    menuEl = null
+  }
+}
+// 外部点击关闭：必须放过菜单内部的 mousedown，否则按钮会在 click 之前被移除，点菜单项变成「什么都不发生」
+function onDocDown(e) {
+  if (!menuEl) return
+  if (menuEl.contains(e.target)) return
+  hideMenu()
+}
+document.addEventListener('mousedown', onDocDown, true)
+document.addEventListener('wheel', () => hideMenu(), { capture: true, passive: true })
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') hideMenu()
+})
+window.addEventListener('blur', hideMenu)
+window.addEventListener('resize', hideMenu)
+
+function showMenu(evt, items) {
+  hideMenu()
+  const m = document.createElement('div')
+  m.className = 'ctx-menu'
+  for (const it of items) {
+    if (it.sep) {
+      const s = document.createElement('div')
+      s.className = 'ctx-sep'
+      m.appendChild(s)
+      continue
+    }
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.textContent = it.label
+    if (it.danger) b.className = 'danger'
+    if (it.disabled) b.disabled = true
+    b.addEventListener('click', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      hideMenu()
+      it.onClick()
+    })
+    m.appendChild(b)
+  }
+  document.body.appendChild(m)
+  const w = 186
+  const rowH = 32
+  const h = items.length * rowH + 12
+  m.style.left = Math.max(6, Math.min(evt.clientX, window.innerWidth - w - 10)) + 'px'
+  m.style.top = Math.max(6, Math.min(evt.clientY, window.innerHeight - h - 10)) + 'px'
+  menuEl = m
+}
+
+// ------------------------------------------------------------ ADB 状态
+
+function renderAdb(v) {
+  state.adbVersion = v
+  const el = $('#adbState')
+  if (!v || !v.path) {
+    el.className = 'adb-state err'
+    el.textContent = '未找到 adb —— 点「选择 adb」指定 adb.exe'
+    el.title = ''
+    return
+  }
+  el.className = 'adb-state ok'
+  el.textContent = `adb ${v.clientVersion || ''} · ${v.path}`
+  el.title = el.textContent
+}
+
+// ------------------------------------------------------------ 设备列表
+
+// 标题右侧的状态标签已去掉（v0.3.1）：连接状态看下面的设备列表就够，折叠时标题更干净
+function updateWifiChip() {}
+
+function setWifiCollapsed(v, save) {
+  const card = $('#wifiCard')
+  if (!card) return
+  card.classList.toggle('collapsed', !!v)
+  if (save) {
+    wifiUserChosen = true
+    try {
+      localStorage.setItem('ui.wifiCollapsed.v2', v ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+// 默认折叠；但一台设备都没有时展开（这时候面板才是唯一的入口）
+let wifiUserChosen = false
+
+function initWifiCard() {
+  let stored = null
+  try {
+    stored = localStorage.getItem('ui.wifiCollapsed.v2')
+  } catch {
+    /* ignore */
+  }
+  if (stored === '1' || stored === '0') {
+    wifiUserChosen = true
+    setWifiCollapsed(stored === '1', false)
+  } else {
+    setWifiCollapsed(state.devices.length > 0, false)
+  }
+  const head = $('#wifiToggle')
+  if (!head) return
+  const toggle = () => setWifiCollapsed(!$('#wifiCard').classList.contains('collapsed'), true)
+  head.addEventListener('click', toggle)
+  head.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      toggle()
+    }
+  })
+}
+
+// ------------------------------------------------------------ 设备列表区域右键菜单
+// 清掉 adb 里残留的离线条目（无线幽灵设备），否则它们会挡住后续 connect
+async function cleanGhosts() {
+  const ghosts = ghostDevices()
+  if (!ghosts.length) return toast('没有需要清理的离线设备')
+  let n = 0
+  for (const d of ghosts) {
+    const target = d.addr || d.serial
+    const [host, port] = target.split(':')
+    const r = await api.wireless.disconnect({ host, port: Number(port) || 5555 })
+    if (r.ok) n++
+  }
+  await refreshDevices(false)
+  toast(n ? `已清理 ${n} 台离线设备` : '没有可清理的条目', n ? 'success' : 'error')
+}
+
+async function refreshDevices(manual) {
+  const list = await api.devices.list()
+  if (!list.ok) return toast('刷新失败：' + list.error, 'error')
+  onDevices(list.data)
+  if (manual) {
+    const online = (list.data || []).filter((d) => d.state === 'device').length
+    const hidden = (list.data || []).filter((d) => d.state === 'offline').length
+    toast(
+      online ? `已刷新：${online} 台可用` + (hidden ? `，${hidden} 台离线已隐藏` : '') : '已刷新：没有可用设备',
+      online ? 'success' : 'error'
+    )
+  }
+}
+
+function bindDeviceCardMenu() {
+  const card = $('#devCard')
+  if (!card) return
+  card.addEventListener('contextmenu', (e) => {
+    // 设备行自己的右键（重命名 / 断开等）优先，不抢它的菜单
+    if (e.target.closest('.dev-item')) return
+    e.preventDefault()
+    e.stopPropagation()
+    const cur = currentDevice()
+    const online = cur && cur.state === 'device'
+    const ghosts = ghostDevices()
+    const listed = listedDevices()
+    const items = [
+      { label: '刷新设备列表', onClick: () => refreshDevices(true) },
+      {
+        label: ghosts.length ? `清理离线设备（${ghosts.length}）` : '清理离线设备（无）',
+        disabled: !ghosts.length,
+        onClick: () => cleanGhosts()
+      },
+      {
+        label: '重启 adb 服务',
+        onClick: async () => {
+          toast('正在重启 adb 服务…')
+          const r = await api.adb.restart()
+          if (!r.ok) return toast('重启失败：' + r.error, 'error')
+          renderAdb(r.data)
+          await refreshDevices(false)
+          toast('adb 服务已重启', 'success')
+        }
+      },
+      { label: '一键诊断', onClick: () => openDiag() },
+      { label: '命令日志', onClick: () => openCmdLog() },
+      { sep: true },
+      {
+        label: '复制全部序列号',
+        disabled: !listed.length,
+        onClick: () => {
+          const text = listed.map((d) => d.serial).join('\n')
+          copyText(text, `已复制 ${listed.length} 个序列号`)
+        }
+      },
+      {
+        label: '复制当前序列号',
+        disabled: !cur,
+        onClick: () => copyText(cur.serial, '已复制：' + cur.serial)
+      },
+      {
+        label: cur && cur.wireless ? '转无线调试（已是无线）' : '转无线调试（USB → 5555）',
+        disabled: !online || (cur && cur.wireless),
+        onClick: async () => {
+          const d = requireOnline()
+          if (!d) return
+          if (d.wireless) return toast('这台已经是无线连接了')
+          const r = await api.wireless.enableTcpip(d.serial, 5555)
+          if (!r.ok) return toast('失败：' + r.error, 'error')
+          if (!r.data.ip) return toast('已切到 5555 端口，但没读到手机 IP（确认手机连了 Wi-Fi）', 'error')
+          $('#wHost').value = r.data.ip
+          $('#wPort').value = '5555'
+          toast('请用 ' + r.data.target + ' 连接', 'success')
+        }
+      },
+      { sep: true },
+      {
+        label: $('#wifiCard') && $('#wifiCard').classList.contains('collapsed') ? '展开无线调试面板' : '折叠无线调试面板',
+        onClick: () => setWifiCollapsed(!$('#wifiCard').classList.contains('collapsed'), true)
+      },
+      { label: '连接历史', onClick: () => openHistory() }
+    ]
+    showMenu(e, items)
+  })
+}
+
+// 列表里只放能用的：offline 是 adb 残留的幽灵条目（端口已失效），显示出来只会误导
+// 未授权 / 等待授权 要留着，用户得去手机上点允许
+function listedDevices() {
+  return state.devices.filter((d) => d.state !== 'offline')
+}
+
+function ghostDevices() {
+  return state.devices.filter((d) => d.state === 'offline')
+}
+
+function renderDevices() {
+  const box = $('#deviceList')
+  const listed = listedDevices()
+  const ghosts = ghostDevices()
+  const onlineN = state.devices.filter((d) => d.state === 'device').length
+  $('#devCount').textContent = String(listed.length)
+  $('#devCount').title = `共 ${state.devices.length} 台：${onlineN} 台可用${
+    ghosts.length ? `，${ghosts.length} 台离线已隐藏` : ''
+  }`
+  // 用户没手动折叠过时：有可用设备就折叠着（省地方），一台都没有就展开（面板是唯一入口）
+  if (!wifiUserChosen) setWifiCollapsed(onlineN > 0, false)
+
+  // 隐藏的离线条目：底下留一行说明，可一键清理
+  const ghostBox = $('#devGhost')
+  if (ghostBox) {
+    if (ghosts.length) {
+      ghostBox.classList.remove('hidden')
+      ghostBox.innerHTML = `<span>已隐藏 ${ghosts.length} 台离线设备</span><button class="link-btn" id="btnGhostClean">清理</button>`
+      const b = $('#btnGhostClean')
+      if (b) b.addEventListener('click', () => cleanGhosts())
+    } else {
+      ghostBox.classList.add('hidden')
+      ghostBox.innerHTML = ''
+    }
+  }
+
+  if (!listed.length) {
+    box.innerHTML = ghosts.length
+      ? '<div class="empty-mini">没有可用设备<br>下面还挂着几台离线条目，点「清理」清掉后再连</div>'
+      : '<div class="empty-mini">暂无设备<br>用上方无线连接，或插 USB 数据线</div>'
+    return
+  }
+  box.innerHTML = listed
+    .map((d) => {
+      const st = STATE_TEXT[d.state] || d.state
+      const name = d.model || d.serial
+      const lat = state.latency[d.serial]
+      const latHtml =
+        d.state === 'device' && lat && lat.ok ? `<span class="lat ${latClass(lat.ms)}">${lat.ms}ms</span>` : ''
+      return `<div class="dev-item ${d.serial === state.current ? 'active' : ''}" data-serial="${esc(d.serial)}">
+        <div class="davatar" style="background:${colorFor(d.serial)}22;color:${colorFor(d.serial)}">${esc(letterOf(name))}</div>
+        <div style="min-width:0;flex:1">
+          <div class="dname">${esc(name)}${latHtml}</div>
+          <div class="dserial">${esc(d.addr || d.serial)}</div>
+        </div>
+        <span class="dkind">${d.wireless ? '无线' : 'USB'}</span>
+        <span class="dstate st-${esc(d.state)}">${esc(st)}</span>
+      </div>`
+    })
+    .join('')
+
+  $$('#deviceList .dev-item').forEach((el) => {
+    const serial = el.dataset.serial
+    el.addEventListener('click', () => selectDevice(serial))
+
+    // 拖 APK 到这个设备上直接安装
+    el.addEventListener('dragover', (e) => {
+      if (!dropHasFiles(e)) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      el.classList.add('drop-target')
+      const d = deviceBySerial(serial)
+      const ready = d && d.state === 'device'
+      $('#dropHintTitle').textContent = ready ? `松手安装到 ${d.model || serial}` : '这台设备当前不可用'
+      $('#dropHintSub').textContent = d ? (d.addr || serial) + (ready ? '' : ' · ' + (STATE_TEXT[d.state] || d.state)) : ''
+      $('#dropHint').classList.remove('hidden')
+    })
+    el.addEventListener('dragleave', () => el.classList.remove('drop-target'))
+    el.addEventListener('drop', async (e) => {
+      if (!dropHasFiles(e)) return
+      e.preventDefault()
+      e.stopPropagation()
+      el.classList.remove('drop-target')
+      document.body.classList.remove('file-drop-active')
+      $('#dropHint').classList.add('hidden')
+      await installTo(serial, pathsFromFileList(e.dataTransfer.files))
+    })
+  })
+}
+
+function onDevices(devices) {
+  state.devices = devices || []
+  renderDevices()
+  renderSaved()
+
+  const cur = currentDevice()
+  if (cur && cur.state === 'device') {
+    // 状态变化后刷新信息
+    if (state.current && (!state.info || state.info.serial !== state.current)) loadInfo()
+  }
+  if (!state.devices.length) {
+    state.current = null
+    state.info = null
+    $('#devicePane').classList.add('hidden')
+    $('#mainEmpty').classList.remove('hidden')
+    return
+  }
+  // 只在「能用的」里面挑，别把离线幽灵自动选中
+  const usable = listedDevices()
+  if (!state.current || !usable.some((d) => d.serial === state.current)) {
+    const first = usable.find((d) => d.state === 'device') || usable[0]
+    selectDevice(first ? first.serial : null)
+  }
+}
+
+async function selectDevice(serial) {
+  if (!serial) {
+    state.current = null
+    $('#devicePane').classList.add('hidden')
+    $('#mainEmpty').classList.remove('hidden')
+    renderDevices()
+    return
+  }
+  if (state.log.serial && state.log.serial !== serial) {
+    await stopLogcat(true)
+  }
+  const changed = state.current !== serial
+  state.current = serial
+  renderDevices()
+
+  $('#mainEmpty').classList.add('hidden')
+  $('#devicePane').classList.remove('hidden')
+
+  const d = deviceBySerial(serial) || { serial, model: serial, state: 'unknown' }
+  $('#dModel').textContent = d.model || serial
+  $('#dSerial').textContent =
+    (d.addr || serial) + (d.wireless ? ' · 无线' : ' · USB') + ' · ' + (STATE_TEXT[d.state] || d.state)
+  const av = $('#dAvatar')
+  av.textContent = letterOf(d.model || serial)
+  av.style.color = colorFor(serial)
+
+  if (changed) {
+    state.info = null
+    state.apps = []
+    state.appsMeta = { serial: '', loading: false, done: false }
+    state.batch.sel.clear()
+    if (state.batch.on) toggleBatch(false)
+    $('#appList').innerHTML = '<div class="empty-mini">切到「应用」页自动加载</div>'
+    state.fs = {
+      path: '/sdcard',
+      entries: [],
+      sel: new Set(),
+      loading: false,
+      error: '',
+      serial: '',
+      localDir: state.fs.localDir,
+      showHidden: state.fs.showHidden
+    }
+    $('#fsList').innerHTML = '<div class="empty-mini">切到「文件」页自动加载</div>'
+    perfReset()
+    state.perf.procsLoaded = false
+    $('#perfProcList').innerHTML = '<div class="empty-mini">点「刷新进程」查看</div>'
+    $('#perfCrashList').innerHTML = '<div class="empty-mini">点「刷新崩溃」查看</div>'
+    switchTab('overview')
+  }
+  if (d.state === 'device') loadInfo()
+  else {
+    $('#infoKv').innerHTML = `<div class="v" style="color:#ffb43a">设备未就绪（${esc(STATE_TEXT[d.state] || d.state)}）${
+      d.state === 'unauthorized' ? '，请在手机上点「允许 USB 调试」' : ''
+    }</div>`
+  }
+}
+
+// ------------------------------------------------------------ 通用抽屉：设置 / 诊断 / 命令日志 / 历史 / 快捷键
+
+function openUtil(title, sub, bodyHtml, footHtml) {
+  $('#utilTitle').textContent = title
+  $('#utilSub').textContent = sub || ''
+  $('#utilBody').innerHTML = bodyHtml || ''
+  $('#utilFoot').innerHTML = footHtml || ''
+  $('#utilDrawer').classList.remove('hidden')
+  $('#utilMask').classList.remove('hidden')
+  $('#utilDrawer').setAttribute('aria-hidden', 'false')
+}
+
+function closeUtil() {
+  $('#utilDrawer').classList.add('hidden')
+  if ($('#appDrawer').classList.contains('hidden')) $('#utilMask').classList.add('hidden')
+  $('#utilDrawer').setAttribute('aria-hidden', 'true')
+}
+
+function utilOpen() {
+  return !$('#utilDrawer').classList.contains('hidden')
+}
+
+async function setSetting(key, value) {
+  state.settings[key] = value
+  const r = await api.settings.set(key, value)
+  if (!r.ok) toast('保存设置失败：' + r.error, 'error')
+}
+
+function openSettings() {
+  const s = state.settings || {}
+  const body = `
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">连接</div>
+      <label class="set-row">
+        <div>
+          <div class="set-name">启动时自动重连上次的无线设备</div>
+          <div class="set-desc">断线后按 1s → 2s → 5s → 10s → 20s 退避重试</div>
+        </div>
+        <input type="checkbox" id="setAutoReconnect" ${s.autoReconnect !== false ? 'checked' : ''} />
+      </label>
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">文件与截图</div>
+      <div class="set-row">
+        <div>
+          <div class="set-name">截图保存目录</div>
+          <div class="set-desc" id="setShotDirText">${esc(s.shotDir || '默认：图片 / ADB手机管家')}</div>
+        </div>
+        <div class="set-acts">
+          <button class="btn ghost tiny" id="setShotDirPick">选择…</button>
+          <button class="btn ghost tiny" id="setShotDirReset">默认</button>
+        </div>
+      </div>
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">界面</div>
+      <div class="set-row">
+        <div>
+          <div class="set-name">应用页默认筛选</div>
+          <div class="set-desc">打开「应用」页时默认显示哪些应用</div>
+        </div>
+        <select class="input select" id="setAppFilter">
+          <option value="third" ${s.defaultAppFilter === 'third' ? 'selected' : ''}>第三方</option>
+          <option value="system" ${s.defaultAppFilter === 'system' ? 'selected' : ''}>系统</option>
+          <option value="all" ${s.defaultAppFilter === 'all' ? 'selected' : ''}>全部</option>
+        </select>
+      </div>
+      <div class="set-row">
+        <div>
+          <div class="set-name">性能采样间隔</div>
+          <div class="set-desc">默认 2 秒；间隔越短越费电、也越占无线带宽</div>
+        </div>
+        <select class="input select" id="setPerfInterval">
+          <option value="1000" ${Number(s.perfInterval) === 1000 ? 'selected' : ''}>1 秒</option>
+          <option value="2000" ${Number(s.perfInterval) !== 1000 && Number(s.perfInterval) !== 5000 ? 'selected' : ''}>2 秒</option>
+          <option value="5000" ${Number(s.perfInterval) === 5000 ? 'selected' : ''}>5 秒</option>
+        </select>
+      </div>
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">配置文件</div>
+      <div class="set-row">
+        <div>
+          <div class="set-name">设置存放位置</div>
+          <div class="set-desc" id="setCfgPath">—</div>
+        </div>
+        <div class="set-acts">
+          <button class="btn ghost tiny" id="setCfgOpen">打开目录</button>
+          <button class="btn ghost tiny" id="setCfgReset">恢复默认</button>
+        </div>
+      </div>
+    </div>`
+  openUtil('设置', '只影响本机，随时可改', body, '<button class="btn ghost" id="utilFootClose">关闭</button>')
+  $('#setCfgPath').textContent = state.configFile || '—'
+
+  $('#setAutoReconnect').addEventListener('change', (e) => {
+    setSetting('autoReconnect', e.target.checked)
+    $('#autoReconnect').checked = e.target.checked
+  })
+  $('#setShotDirPick').addEventListener('click', async () => {
+    const r = await api.fs.pickDir()
+    if (!r.ok) return toast('选择失败：' + r.error, 'error')
+    if (r.data.canceled) return
+    await setSetting('shotDir', r.data.dir)
+    $('#setShotDirText').textContent = r.data.dir
+    toast('截图将保存到 ' + r.data.dir)
+  })
+  $('#setShotDirReset').addEventListener('click', async () => {
+    await setSetting('shotDir', '')
+    $('#setShotDirText').textContent = '默认：图片 / ADB手机管家'
+  })
+  $('#setAppFilter').addEventListener('change', (e) => {
+    setSetting('defaultAppFilter', e.target.value)
+    state.appFilter = e.target.value
+    $$('#appFilter button').forEach((b) => b.classList.toggle('active', b.dataset.f === e.target.value))
+    renderApps()
+  })
+  $('#setPerfInterval').addEventListener('change', (e) => {
+    const v = Number(e.target.value)
+    setSetting('perfInterval', v)
+    state.perf.interval = v
+    $('#perfInterval').value = String(v)
+  })
+  $('#setCfgOpen').addEventListener('click', () => {
+    if (state.configFile) api.misc.showItem(state.configFile)
+  })
+  $('#setCfgReset').addEventListener('click', () => {
+    if (!confirm('恢复默认设置？不会删除已保存的设备和连接历史。')) return
+    ;['autoReconnect', 'defaultAppFilter', 'perfInterval', 'shotDir'].forEach((k) => {
+      const def = { autoReconnect: true, defaultAppFilter: 'third', perfInterval: 2000, shotDir: '' }[k]
+      setSetting(k, def)
+    })
+    state.appFilter = 'third'
+    state.perf.interval = 2000
+    $('#autoReconnect').checked = true
+    toast('已恢复默认设置，重新打开设置可确认')
+  })
+}
+
+async function openDiag() {
+  openUtil('诊断', '检查 adb / 端口 / 授权 / 无线链路', '<div class="drawer-loading">正在检查…</div>', '')
+  renderDiagFoot()
+  const r = await api.diag.run()
+  if (!r.ok) {
+    $('#utilBody').innerHTML = `<div class="fs-err">诊断失败：${esc(r.error)}</div>`
+    return
+  }
+  const checks = r.data.checks || []
+  const bad = checks.filter((c) => c.state === 'bad').length
+  const warn = checks.filter((c) => c.state === 'warn').length
+  $('#utilSub').textContent = bad
+    ? `${bad} 项有问题，${warn} 项注意`
+    : warn
+      ? `基本正常，${warn} 项注意`
+      : '全部正常'
+  $('#utilBody').innerHTML = checks
+    .map(
+      (c) =>
+        `<div class="diag-row ${c.state}">` +
+        `<span class="dot"></span>` +
+        `<div class="diag-main"><div class="diag-name">${esc(c.name)}</div>` +
+        `<div class="diag-detail">${esc(c.detail || '')}</div>` +
+        (c.hint ? `<div class="diag-hint">${esc(c.hint)}</div>` : '') +
+        '</div></div>'
+    )
+    .join('')
+}
+
+function renderDiagFoot() {
+  $('#utilFoot').innerHTML =
+    '<button class="btn ghost" id="diagRerun">重新诊断</button>' +
+    '<button class="btn ghost" id="diagRestart">重启 adb 服务</button>' +
+    '<button class="btn ghost" id="diagCopy">复制结果</button>' +
+    '<button class="btn ghost" id="utilFootClose">关闭</button>'
+  $('#diagRerun').addEventListener('click', openDiag)
+  $('#diagRestart').addEventListener('click', async () => {
+    toast('正在重启 adb 服务…')
+    const r = await api.adb.restart()
+    if (r.ok) {
+      toast('已重启', 'success')
+      openDiag()
+    } else toast('重启失败：' + r.error, 'error')
+  })
+  $('#diagCopy').addEventListener('click', () => {
+    const lines = $$('#utilBody .diag-row').map((el) => {
+      const name = el.querySelector('.diag-name').textContent
+      const detail = el.querySelector('.diag-detail').textContent
+      const hint = el.querySelector('.diag-hint')
+      return `${name}：${detail}${hint ? '（' + hint.textContent + '）' : ''}`
+    })
+    copyText(lines.join('\n'))
+  })
+  $('#utilFootClose').addEventListener('click', closeUtil)
+}
+
+let cmdLogFilter = ''
+
+async function openCmdLog() {
+  const body = `
+    <div class="toolbar wrap" style="padding:0 0 10px">
+      <input class="input flex1" id="cmdLogFilter" placeholder="过滤命令（包名 / install / shell …）" value="${esc(
+        cmdLogFilter
+      )}" />
+      <button class="btn ghost" id="cmdLogReload">刷新</button>
+    </div>
+    <div id="cmdLogList" class="cmdlog-list"><div class="drawer-loading">读取中…</div></div>`
+  openUtil('命令日志', '所有 adb 调用都可回看 / 复制 / 重放', body, '')
+  renderCmdLogFoot()
+  $('#cmdLogFilter').addEventListener('input', (e) => {
+    cmdLogFilter = e.target.value
+    renderCmdLogList()
+  })
+  $('#cmdLogReload').addEventListener('click', renderCmdLogList)
+  renderCmdLogList()
+}
+
+function renderCmdLogFoot() {
+  $('#utilFoot').innerHTML =
+    '<button class="btn ghost" id="cmdLogCopy">复制全部</button>' +
+    '<button class="btn ghost" id="cmdLogClear">清空</button>' +
+    '<button class="btn ghost" id="utilFootClose">关闭</button>'
+  $('#cmdLogCopy').addEventListener('click', () => {
+    const rows = $$('#cmdLogList .cmdlog-row').map((el) => el.dataset.cmd || '')
+    if (!rows.length) return toast('没有可复制的命令', 'error')
+    copyText(rows.join('\n'))
+  })
+  $('#cmdLogClear').addEventListener('click', async () => {
+    await api.diag.logClear()
+    renderCmdLogList()
+  })
+  $('#utilFootClose').addEventListener('click', closeUtil)
+}
+
+async function renderCmdLogList() {
+  const box = $('#cmdLogList')
+  if (!box) return
+  const r = await api.diag.log()
+  if (!r.ok) {
+    box.innerHTML = `<div class="fs-err">读取失败：${esc(r.error)}</div>`
+    return
+  }
+  const all = (r.data || []).slice().reverse()
+  const key = cmdLogFilter.trim().toLowerCase()
+  const list = key ? all.filter((e) => e.cmd.toLowerCase().includes(key)) : all
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-mini">还没有命令记录（或者被过滤光了）</div>'
+    return
+  }
+  box.innerHTML = list
+    .map((e) => {
+      const t = new Date(e.ts)
+      const hh = String(t.getHours()).padStart(2, '0')
+      const mm = String(t.getMinutes()).padStart(2, '0')
+      const ss = String(t.getSeconds()).padStart(2, '0')
+      return `<div class="cmdlog-row ${e.ok ? '' : 'bad'}" data-cmd="${esc(e.cmd)}" data-id="${e.id}">
+        <div class="cmdlog-top">
+          <span class="cmdlog-time">${hh}:${mm}:${ss}</span>
+          <span class="cmdlog-cmd">${esc(e.cmd)}</span>
+          <span class="cmdlog-ms">${e.ms}ms</span>
+        </div>
+        ${e.out ? `<div class="cmdlog-out">${esc(e.out.split(/\r?\n/).slice(0, 4).join('\n'))}</div>` : ''}
+      </div>`
+    })
+    .join('')
+  $$('#cmdLogList .cmdlog-row').forEach((el) => {
+    el.addEventListener('click', () => {
+      const id = el.dataset.id
+      showMenu(
+        { clientX: window.innerWidth - 220, clientY: 120 },
+        [
+          { label: '重放这条命令', onClick: () => replayCmd(id) },
+          { label: '复制命令', onClick: () => copyText(el.dataset.cmd) }
+        ]
+      )
+    })
+  })
+}
+
+async function replayCmd(id) {
+  toast('正在重放…')
+  const r = await api.diag.replay(id)
+  if (!r.ok) return toast('重放失败：' + r.error, 'error')
+  toast(`重放完成（exit ${r.data.code}）：\n${(r.data.out || '无输出').slice(0, 200)}`, r.data.ok ? 'success' : 'error')
+  renderCmdLogList()
+}
+
+async function openHistory() {
+  openUtil('连接历史', '最近 80 条连接/失败记录', '<div class="drawer-loading">读取中…</div>', '')
+  const r = await api.wireless.history()
+  const rows = r.ok ? r.data || [] : []
+  const body = rows.length
+    ? rows
+        .map((h) => {
+          const t = new Date(h.ts)
+          const stamp = `${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')} ${String(
+            t.getHours()
+          ).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
+          return `<div class="hist-row ${h.success ? 'ok' : 'bad'}">
+            <span class="dot"></span>
+            <div class="hist-main">
+              <div class="hist-target">${esc(h.label ? h.label + ' · ' : '')}${esc(h.target || h.host + ':' + h.port)}</div>
+              <div class="hist-detail">${h.success ? '连接成功' : esc(h.reason || '失败')}</div>
+            </div>
+            <span class="hist-time">${stamp}</span>
+          </div>`
+        })
+        .join('')
+    : '<div class="empty-mini">还没有连接记录</div>'
+  $('#utilBody').innerHTML = body
+  $('#utilFoot').innerHTML =
+    '<button class="btn ghost" id="histClear">清空历史</button><button class="btn ghost" id="utilFootClose">关闭</button>'
+  $('#histClear').addEventListener('click', async () => {
+    if (!confirm('清空连接历史？')) return
+    await api.wireless.clearHistory()
+    openHistory()
+  })
+  $('#utilFootClose').addEventListener('click', closeUtil)
+}
+
+function openHelp() {
+  const rows = [
+    ['Ctrl + 1…7', '切换标签页（概览/应用/文件/性能/截图/Logcat/终端）'],
+    ['F5', '刷新当前页数据'],
+    ['Ctrl + Shift + S', '立即截屏'],
+    ['Ctrl + K', '命令日志'],
+    ['Ctrl + D', '一键诊断'],
+    ['Ctrl + ,', '设置'],
+    ['Esc', '关闭抽屉 / 右键菜单'],
+    ['右键设备行', '别名、分组、复制地址、连接历史'],
+    ['右键文件行', '打开、下载、重命名、复制路径、删除'],
+    ['拖 APK 到设备', '直接安装（可多选）'],
+    ['拖本机文件到文件页', '上传到当前手机目录']
+  ]
+  openUtil(
+    '快捷键与技巧',
+    '常用操作一览',
+    `<div class="drawer-sec">${rows
+      .map(
+        ([k, v]) =>
+          `<div class="drow"><div class="dk mono" style="min-width:132px">${esc(k)}</div><div class="dv">${esc(v)}</div></div>`
+      )
+      .join('')}</div>`,
+    '<button class="btn ghost" id="utilFootClose">知道了</button>'
+  )
+  $('#utilFootClose').addEventListener('click', closeUtil)
+}
+
+// ------------------------------------------------------------ 设备信息
+
+async function loadInfo() {
+  const serial = curSerial()
+  if (!serial) return
+  const box = $('#infoKv')
+  box.innerHTML = '<div class="k">状态</div><div class="v"><span class="spinner"></span>读取中…</div>'
+  const r = await api.devices.info(serial)
+  if (state.current !== serial) return
+  if (!r.ok) {
+    box.innerHTML = `<div class="k">错误</div><div class="v" style="color:#ff8f8f">${esc(r.error)}</div>`
+    return
+  }
+  const i = r.data
+  state.info = i
+  const batteryBar =
+    i.battery.level == null
+      ? ''
+      : `<div class="bar ${i.battery.level < 20 ? 'warn' : ''}"><i style="width:${i.battery.level}%"></i></div>`
+  const storageBar = i.storage
+    ? `<div class="bar ${i.storage.pct > 88 ? 'warn' : ''}"><i style="width:${i.storage.pct}%"></i></div>`
+    : ''
+
+  box.innerHTML = `
+    <div class="k">型号</div><div class="v">${esc(i.marketName || i.model || '—')}</div>
+    <div class="k">品牌</div><div class="v">${esc(i.brand || '—')}</div>
+    <div class="k">系统版本</div><div class="v">Android ${esc(i.android || '—')} <span class="dim">(SDK ${esc(i.sdk || '—')})</span></div>
+    <div class="k">芯片</div><div class="v mono">${esc(i.soc || '—')}</div>
+    <div class="k">分辨率</div><div class="v mono">${esc(i.resolution || '—')}${
+      i.resolutionOverride ? ` <span class="dim">→ ${esc(i.resolutionOverride)}</span>` : ''
+    }</div>
+    <div class="k">屏幕密度</div><div class="v mono">${esc(i.density || '—')} dpi${
+      i.densityOverride ? ` <span class="dim">→ ${esc(i.densityOverride)}</span>` : ''
+    }</div>
+    <div class="k">ABI</div><div class="v mono">${esc(i.abi || '—')}</div>
+    <div class="k">电量</div><div class="v">${i.battery.level == null ? '—' : i.battery.level + '%'}
+      ${i.battery.charging ? '<span style="color:#33cc7a"> · 充电中</span>' : ''}
+      ${i.battery.temperature ? `<span class="dim"> · ${esc(i.battery.temperature)}°C</span>` : ''}
+      ${batteryBar}</div>
+    <div class="k">存储</div><div class="v">${esc(i.storageText || '—')}${storageBar}</div>
+    <div class="k">无线 IP</div><div class="v mono">${esc(i.lanIp || '未连接 Wi-Fi')}</div>
+  `
+
+  const dev = deviceBySerial(serial) || {}
+  const shownSerial = dev.addr || i.serial
+  $('#infoExtra').innerHTML = `
+    <div class="k">序列号</div><div class="v mono">${esc(shownSerial)}</div>
+    <div class="k">设备代号</div><div class="v mono">${esc(i.device || '—')}</div>
+    <div class="k">编译日期</div><div class="v mono">${esc(i.uptime || '—')}</div>
+    <div class="k">指纹</div><div class="v mono" style="font-size:11px">${esc(i.fingerprint || '—')}</div>
+  `
+}
+
+// ------------------------------------------------------------ 无线连接
+
+function latClass(ms) {
+  if (ms == null) return ''
+  if (ms < 120) return 'good'
+  if (ms < 450) return 'warn'
+  return 'bad'
+}
+
+function savedOnline(w) {
+  const addr = `${w.host}:${w.port}`
+  const dev = state.devices.find((d) => d.serial === addr || d.addr === addr)
+  return dev && dev.state === 'device' ? dev : null
+}
+
+function renderSaved() {
+  const box = $('#savedList')
+  const list = state.saved || []
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-mini">连接成功后会自动记在这里</div>'
+    return
+  }
+  box.innerHTML = list
+    .map((w) => {
+      const addr = `${w.host}:${w.port}`
+      const dev = savedOnline(w)
+      const online = !!dev
+      const retry = state.retry[addr]
+      const lat = dev ? state.latency[dev.serial] : null
+      let status
+      if (online) {
+        status =
+          lat && lat.ok
+            ? `<span class="lat ${latClass(lat.ms)}">${lat.ms}ms</span>`
+            : '<span style="color:var(--green)">已连接</span>'
+      } else if (retry) {
+        status = `<span style="color:var(--amber)">重连中 · 第 ${retry.attempt} 次</span>`
+      } else if (w.lastError) {
+        status = `<span style="color:var(--red)" title="${esc(w.lastError)}">${esc(w.lastError)}</span>`
+      } else {
+        status = w.lastConnected ? timeAgo(w.lastConnected) : '未连接'
+      }
+      return `<div class="saved-item ${online ? 'online' : ''}" data-id="${esc(w.id)}" title="${esc(addr)}">
+        <span class="sdot"></span>
+        <div style="min-width:0">
+          <div class="saddr">${esc(w.label || addr)}${
+            w.group ? `<span class="sgroup">${esc(w.group)}</span>` : ''
+          }</div>
+          <div class="slast">${status}${w.label ? `<span class="dim"> · ${esc(addr)}</span>` : ''}</div>
+        </div>
+        <button class="del" title="删除">×</button>
+      </div>`
+    })
+    .join('')
+
+  $$('#savedList .saved-item').forEach((el) => {
+    const w = list.find((x) => x.id === el.dataset.id)
+    el.addEventListener('click', (e) => {
+      if (e.target.classList.contains('del')) return
+      $('#wHost').value = w.host
+      $('#wPort').value = w.port
+      doConnect()
+    })
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      showMenu(e, [
+        {
+          label: '重命名（别名）',
+          onClick: () => renameSaved(w)
+        },
+        { label: '设置分组', onClick: () => setGroup(w) },
+        { label: '复制地址', onClick: () => copyText(`${w.host}:${w.port}`) },
+        { label: '连接历史', onClick: () => openHistory() },
+        {
+          label: '删除这条记录',
+          danger: true,
+          onClick: async () => {
+            const r = await api.wireless.remove(w.id)
+            if (r.ok) {
+              state.saved = r.data
+              renderSaved()
+              toast('已删除记录')
+            }
+          }
+        }
+      ])
+    })
+    el.querySelector('.del').addEventListener('click', async (e) => {
+      e.stopPropagation()
+      const r = await api.wireless.remove(w.id)
+      if (r.ok) {
+        state.saved = r.data
+        renderSaved()
+        toast('已删除记录')
+      }
+    })
+  })
+}
+
+async function renameSaved(w) {
+  const name = prompt('给这台设备起个名字（留空则显示 IP:端口）', w.label || '')
+  if (name == null) return
+  const r = await api.wireless.label(w.id, { label: name.trim() })
+  if (!r.ok) return toast('改名失败：' + r.error, 'error')
+  state.saved = r.data
+  renderSaved()
+  toast('已更新')
+}
+
+async function setGroup(w) {
+  const g = prompt('分组名（例如：测试机组 / 我的手机，留空清除）', w.group || '')
+  if (g == null) return
+  const r = await api.wireless.label(w.id, { group: g.trim() })
+  if (!r.ok) return toast('设置分组失败：' + r.error, 'error')
+  state.saved = r.data
+  renderSaved()
+  toast('已更新')
+}
+
+// 每 5 秒测一次当前设备的指令往返延迟，用来显示连接质量
+function startLatencyPoll() {
+  const tick = async () => {
+    if (!state.current) return
+    const d = deviceBySerial(state.current)
+    if (!d || d.state !== 'device') return
+    const r = await api.devices.latency(state.current)
+    if (!r.ok) return
+    state.latency[state.current] = { ...r.data, at: Date.now() }
+    renderDevices()
+    renderSaved()
+    if (state.info && state.current) {
+      const el = $('#infoKv .lat-line')
+      if (el) el.textContent = r.data.ok ? `指令往返 ${r.data.ms} ms` : '指令无响应'
+    }
+  }
+  setInterval(tick, 5000)
+  setTimeout(tick, 1500)
+}
+
+function setBusy(btn, busy, text) {
+  if (!btn) return
+  if (busy) {
+    btn.dataset.old = btn.textContent
+    btn.disabled = true
+    btn.innerHTML = '<span class="spinner"></span>' + (text || '处理中')
+  } else {
+    btn.disabled = false
+    btn.textContent = btn.dataset.old || text || '完成'
+  }
+}
+
+async function doConnect() {
+  const host = $('#wHost').value.trim()
+  const port = $('#wPort').value.trim() || '5555'
+  if (!host) {
+    toast('先填手机 IP', 'error')
+    $('#wHost').focus()
+    return
+  }
+  const btn = $('#btnConnect')
+  setBusy(btn, true, '连接中')
+  const r = await api.wireless.connect({ host, port })
+  setBusy(btn, false, '连接')
+  if (!r.ok) {
+    toast('连接失败：' + r.error, 'error')
+    return
+  }
+  if (r.data.success) {
+    toast('已连接 ' + r.data.target, 'success')
+    const lr = await api.wireless.list()
+    if (lr.ok) {
+      state.saved = lr.data
+      renderSaved()
+    }
+    const list = await api.devices.list()
+    if (list.ok) onDevices(list.data)
+  } else {
+    toast('连接失败：' + (r.data.raw || '未知原因') + '\n提示：端口是否填错？Android 11+ 请先「配对」', 'error')
+  }
+}
+
+async function doScan() {
+  const btn = $('#btnScan')
+  setBusy(btn, true, '扫描中')
+  const r = await api.wireless.scan()
+  setBusy(btn, false, '扫描局域网')
+  const box = $('#scanList')
+  box.classList.remove('hidden')
+  if (!r.ok) {
+    box.innerHTML = `<div class="empty-mini">扫描失败：${esc(r.error)}</div>`
+    return
+  }
+  const list = r.data.services || []
+  if (!list.length) {
+    box.innerHTML =
+      '<div class="empty-mini">没扫到设备<br>确认手机和电脑在同一 Wi-Fi、手机已开「无线调试」</div>'
+    return
+  }
+  box.innerHTML = list
+    .map(
+      (s, idx) => `<div class="scan-item" data-idx="${idx}">
+        <span class="si-type ${s.pairing ? 'pair' : 'conn'}">${s.pairing ? '配对' : '连接'}</span>
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name)}</span>
+        <span class="si-addr">${esc(s.host)}:${esc(s.port)}</span>
+      </div>`
+    )
+    .join('')
+  $$('#scanList .scan-item').forEach((el) => {
+    el.addEventListener('click', () => {
+      const s = list[Number(el.dataset.idx)]
+      $('#wHost').value = s.host
+      if (s.pairing) {
+        $('#pairBox').classList.remove('hidden')
+        $('#pPort').value = s.port
+        $('#pCode').focus()
+        toast('已填入配对端口，请补上手机上的 6 位配对码')
+      } else {
+        $('#wPort').value = s.port
+        doConnect()
+      }
+    })
+  })
+}
+
+async function doPair() {
+  const host = $('#wHost').value.trim()
+  const port = $('#pPort').value.trim()
+  const code = $('#pCode').value.trim()
+  if (!host) return toast('先填手机 IP', 'error')
+  if (!port) return toast('配对端口没填（手机配对弹窗里那个端口）', 'error')
+  if (!/^\d{6}$/.test(code)) return toast('配对码是 6 位数字', 'error')
+
+  const btn = $('#btnPair')
+  setBusy(btn, true, '配对中')
+  const r = await api.wireless.pair({ host, port, code })
+  setBusy(btn, false, '开始配对')
+  if (!r.ok) return toast('配对失败：' + r.error, 'error')
+  if (!r.data.success) {
+    return toast('配对失败：' + (r.data.raw || '未知原因') + '\n检查配对码是否过期（关掉弹窗重开一次）', 'error')
+  }
+  toast('配对成功，正在自动查找连接端口…', 'success')
+  $('#pCode').value = ''
+
+  // 配对成功后端口与配对端口不同，靠 mDNS 查真实连接端口
+  await new Promise((res) => setTimeout(res, 900))
+  const scan = await api.wireless.scan()
+  let target = null
+  if (scan.ok) {
+    const svc = (scan.data.services || []).find((s) => s.connect && s.host === host)
+    if (svc) target = svc.port
+  }
+  if (!target) target = '5555'
+  $('#wPort').value = target
+  const c = await api.wireless.connect({ host, port: target })
+  if (c.ok && c.data.success) {
+    toast('已连接 ' + c.data.target, 'success')
+    const lr = await api.wireless.list()
+    if (lr.ok) {
+      state.saved = lr.data
+      renderSaved()
+    }
+    const list = await api.devices.list()
+    if (list.ok) onDevices(list.data)
+    $('#pairBox').classList.add('hidden')
+  } else {
+    toast('配对成功但自动连接失败，请手动点「连接」\n端口可看手机「无线调试」页显示的 IP:端口', 'error')
+  }
+}
+
+// ------------------------------------------------------------ 应用
+
+function appMetaLine(a) {
+  const parts = []
+  if (a.installedAt) parts.push('安装 ' + a.installedAt.slice(0, 10))
+  if (a.targetSdk) parts.push('target ' + a.targetSdk)
+  return esc(parts.join(' · '))
+}
+
+/** 已解析到的中文名（没有就空串） */
+function labelOf(pkg) {
+  const m = state.appNames[pkg]
+  return (m && m.label) || ''
+}
+
+/** 列表/详情统一用这个名字 */
+function nameOf(pkg) {
+  return labelOf(pkg) || pkg
+}
+
+function appIconHtml(a, size) {
+  const m = state.appNames[a.pkg]
+  const cls = 'app-icon' + (size === 'lg' ? ' lg' : '')
+  if (m && m.icon) {
+    return `<div class="${cls} has-img" data-letter="${esc(letterOf(a.pkg))}" data-color="${colorFor(
+      a.pkg
+    )}"><img src="${toFileUrl(m.icon)}" alt="" /></div>`
+  }
+  return `<div class="${cls}" style="background:${colorFor(a.pkg)}">${esc(letterOf(a.pkg))}</div>`
+}
+
+/** 图标读不出来（文件被删/格式怪）时退回彩色字母，CSP 不允许内联 onerror */
+function bindIconErr(root) {
+  ;(root || document).querySelectorAll('.app-icon.has-img img').forEach((img) => {
+    if (img.dataset.bound) return
+    img.dataset.bound = '1'
+    img.addEventListener('error', () => {
+      const p = img.parentNode
+      if (!p) return
+      p.classList.remove('has-img')
+      p.style.background = p.dataset.color || '#4a5568'
+      p.textContent = p.dataset.letter || '?'
+    })
+  })
+}
+
+function filteredApps() {  const q = state.appQuery.trim().toLowerCase()
+  return state.apps.filter((a) => {
+    if (state.appFilter === 'third' && a.system) return false
+    if (state.appFilter === 'system' && !a.system) return false
+    if (q && !a.pkg.toLowerCase().includes(q) && !labelOf(a.pkg).toLowerCase().includes(q)) return false
+    return true
+  })
+}
+
+function renderApps() {
+  const box = $('#appList')
+  const list = filteredApps()
+  $('#appCount').textContent = `共 ${list.length} 个${state.appFilter === 'third' ? '第三方' : state.appFilter === 'system' ? '系统' : ''}应用`
+  setAppTick()
+
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-mini">没有匹配的应用</div>'
+    return
+  }
+  const MAX = 600
+  box.classList.toggle('batch-mode', state.batch.on)
+  const rows = list.slice(0, MAX).map((a) => {
+    const on = state.batch.sel.has(a.pkg)
+    const tags = []
+    if (a.running) tags.push('<span class="tag run">运行中</span>')
+    if (a.system) tags.push('<span class="tag sys">系统</span>')
+    if (a.disabled) tags.push('<span class="tag dis">已禁用</span>')
+    return `<div class="app-row ${on ? 'picked' : ''}" data-pkg="${esc(a.pkg)}">
+      ${state.batch.on ? `<span class="chk ${on ? 'on' : ''}">${on ? '✓' : ''}</span>` : ''}
+      ${appIconHtml(a)}
+      <div class="app-main">
+        <div class="app-name">${esc(nameOf(a.pkg))}</div>
+        <div class="app-pkg">${labelOf(a.pkg) ? esc(a.pkg) : appMetaLine(a)}</div>
+      </div>
+      <div class="app-tags">${tags.join('')}</div>
+      <div class="app-ver">${a.versionName ? esc(a.versionName) : a.versionCode ? '#' + esc(a.versionCode) : '—'}</div>
+      <div class="app-acts">
+        <button data-a="launch">启动</button>
+        <button data-a="forceStop">强停</button>
+        <button data-a="${a.disabled ? 'enable' : 'disable'}">${a.disabled ? '启用' : '禁用'}</button>
+        <button data-a="more">⋯</button>
+      </div>
+    </div>`
+  })
+  if (list.length > MAX) {
+    rows.push(`<div class="empty-mini">仅显示前 ${MAX} 个，请用搜索缩小范围</div>`)
+  }
+  box.innerHTML = rows.join('')
+  bindIconErr(box)
+
+  $$('#appList .app-row').forEach((row) => {
+    const pkg = row.dataset.pkg
+    row.title = state.batch.on ? '点击选中/取消' : '点击查看详情'
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('.app-acts')) return
+      if (state.batch.on) return batchPick(pkg, row)
+      openAppDetail(pkg)
+    })
+    row.querySelectorAll('.app-acts button').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        const a = b.dataset.a
+        if (a === 'more') {
+          showMenu(e, [
+            { label: '卸载', danger: true, onClick: () => appAct(pkg, 'uninstall', '卸载') },
+            { label: '清除数据', danger: true, onClick: () => appAct(pkg, 'clear', '清除数据') },
+            { label: '导出 APK', onClick: () => exportApk(pkg) },
+            { label: '复制包名', onClick: () => copyText(pkg) }
+          ])
+          return
+        }
+        const names = { launch: '启动', forceStop: '强停', disable: '禁用', enable: '启用' }
+        appAct(pkg, a, names[a])
+      })
+    })
+  })
+}
+
+// ------------------------------------------------------------ 批量选择
+
+function updateBatchInfo() {
+  const n = state.batch.sel.size
+  const el = $('#batchInfo')
+  el.textContent = n ? `已选 ${n} 个` : '已选 0 个'
+  el.classList.toggle('has', n > 0)
+}
+
+function toggleBatch(on) {
+  state.batch.on = typeof on === 'boolean' ? on : !state.batch.on
+  if (!state.batch.on) state.batch.sel.clear()
+  $('#batchBar').classList.toggle('hidden', !state.batch.on)
+  $('#btnBatch').classList.toggle('primary', state.batch.on)
+  $('#btnBatch').classList.toggle('ghost', !state.batch.on)
+  updateBatchInfo()
+  if (state.apps.length) renderApps()
+}
+
+function batchPick(pkg, row) {
+  const sel = state.batch.sel
+  if (sel.has(pkg)) sel.delete(pkg)
+  else sel.add(pkg)
+  const on = sel.has(pkg)
+  if (row) {
+    row.classList.toggle('picked', on)
+    const chk = row.querySelector('.chk')
+    if (chk) {
+      chk.classList.toggle('on', on)
+      chk.textContent = on ? '✓' : ''
+    }
+  }
+  updateBatchInfo()
+}
+
+function batchPickAll(invert) {
+  const list = filteredApps().slice(0, 600)
+  const sel = state.batch.sel
+  if (invert) {
+    for (const a of list) {
+      if (sel.has(a.pkg)) sel.delete(a.pkg)
+      else sel.add(a.pkg)
+    }
+  } else {
+    const allOn = list.length > 0 && list.every((a) => sel.has(a.pkg))
+    for (const a of list) {
+      if (allOn) sel.delete(a.pkg)
+      else sel.add(a.pkg)
+    }
+  }
+  updateBatchInfo()
+  renderApps()
+}
+
+async function batchRun(action) {
+  const d = requireOnline()
+  if (!d) return
+  const pkgs = Array.from(state.batch.sel)
+  if (!pkgs.length) return toast('先点选要处理的应用', 'error')
+  const NAME = { uninstall: '卸载', disable: '禁用', enable: '启用', export: '导出' }
+  const label = NAME[action] || action
+
+  if (action === 'uninstall') {
+    const head = pkgs.slice(0, 8).join('\n') + (pkgs.length > 8 ? `\n…共 ${pkgs.length} 个` : '')
+    if (!confirm(`确定卸载这 ${pkgs.length} 个应用？\n\n${head}`)) return
+  } else if (action === 'disable') {
+    if (!confirm(`确定禁用这 ${pkgs.length} 个应用？`)) return
+  } else if (action === 'export') {
+    if (!confirm(`导出 ${pkgs.length} 个 APK？\n每个都要从手机完整拉一遍，无线下会比较慢。`)) return
+  }
+
+  let ok = 0
+  let dir = ''
+  const fails = []
+  for (let i = 0; i < pkgs.length; i++) {
+    const pkg = pkgs[i]
+    toast(`(${i + 1}/${pkgs.length}) ${label} ${pkg} …`)
+    if (action === 'export') {
+      const r = await api.apps.exportApk(d.serial, pkg)
+      if (r.ok && r.data.saved.length) {
+        ok++
+        dir = r.data.dir
+      } else {
+        fails.push(`${pkg}：${r.ok ? '未取到 APK' : r.error}`)
+      }
+    } else {
+      const r = await api.apps.action(d.serial, pkg, action)
+      if (r.ok && r.data.ok) ok++
+      else fails.push(`${pkg}：${r.ok ? r.data.message || '失败' : r.error}`)
+    }
+  }
+
+  const more = fails.length > 5 ? `\n…另外 ${fails.length - 5} 个也失败` : ''
+  toast(
+    `${label}完成：成功 ${ok} / ${pkgs.length}` + (fails.length ? '\n' + fails.slice(0, 5).join('\n') + more : ''),
+    fails.length ? 'error' : 'success'
+  )
+  if (action === 'export' && dir) api.misc.openPath(dir)
+
+  state.batch.sel.clear()
+  updateBatchInfo()
+  await loadApps(true)
+}
+
+function copyText(t, tip) {
+  navigator.clipboard.writeText(t).then(
+    () => toast(tip || '已复制：' + t),
+    () => toast('复制失败', 'error')
+  )
+}
+
+async function appAct(pkg, action, label) {
+  const d = requireOnline()
+  if (!d) return
+  if (['uninstall', 'clear', 'disable'].includes(action)) {
+    const confirmText =
+      action === 'uninstall'
+        ? `确定卸载 ${pkg} ？`
+        : action === 'clear'
+          ? `确定清除 ${pkg} 的全部数据？（不可恢复）`
+          : `确定禁用 ${pkg} ？`
+    if (!confirm(confirmText)) return
+  }
+  toast(`${label}中：${pkg}`)
+  const r = await api.apps.action(d.serial, pkg, action)
+  if (!r.ok) return toast(`${label}失败：${r.error}`, 'error')
+  if (!r.data.ok) return toast(`${label}失败：${r.data.message || '未知原因'}`, 'error')
+  toast(`${label}成功`, 'success')
+  if (['uninstall', 'disable', 'enable', 'clear'].includes(action)) loadApps(true)
+  else loadApps(true)
+}
+
+async function exportApk(pkg) {
+  const d = requireOnline()
+  if (!d) return
+  toast('正在导出 ' + pkg + ' …')
+  const r = await api.apps.exportApk(d.serial, pkg)
+  if (!r.ok) return toast('导出失败：' + r.error, 'error')
+  if (!r.data.saved.length) return toast('导出失败：未取到 APK', 'error')
+  toast('已导出到 ' + r.data.dir, 'success')
+  api.misc.openPath(r.data.dir)
+}
+
+async function loadApps(force) {
+  const d = requireOnline()
+  if (!d) return
+  if (state.apps.length && !force) {
+    renderApps()
+    return
+  }
+  const serial = d.serial
+  $('#appList').innerHTML =
+    '<div class="empty-mini"><span class="spinner"></span>正在读取应用列表…</div>'
+  const r = await api.apps.list(serial)
+  if (state.current !== serial) return
+  if (!r.ok) {
+    $('#appList').innerHTML = `<div class="empty-mini" style="color:#ff8f8f">读取失败：${esc(r.error)}</div>`
+    return
+  }
+  state.apps = r.data.apps
+  renderApps()
+
+  // 第二段：后台补全版本名/安装时间（要走 dumpsys，慢，10 秒级）
+  const already = state.appsMeta.serial === serial && (state.appsMeta.loading || state.appsMeta.done)
+  if (already && !force) return
+  if (state.appsMeta.serial === serial && state.appsMeta.loading) return
+  state.appsMeta = { serial, loading: true, done: false }
+  setAppTick()
+
+  const m = await api.apps.meta(serial)
+  if (state.appsMeta.serial !== serial) return
+  state.appsMeta.loading = false
+  if (m.ok) {
+    state.appsMeta.done = true
+    for (const a of state.apps) {
+      const x = m.data[a.pkg]
+      if (!x) continue
+      if (x.versionName) a.versionName = x.versionName
+      if (x.versionCode) a.versionCode = x.versionCode
+      if (x.targetSdk) a.targetSdk = x.targetSdk
+      if (x.installedAt) a.installedAt = x.installedAt
+    }
+  }
+  if (state.current === serial) renderApps()
+}
+
+// ------------------------------------------------ 中文名 / 图标（按需补全）
+
+/** 只刷新一行，避免整表重绘丢滚动位置 */
+function refreshAppRow(pkg) {
+  const row = document.querySelector(`#appList .app-row[data-pkg="${pkg.replace(/"/g, '\\"')}"]`)
+  if (!row) return
+  const a = state.apps.find((x) => x.pkg === pkg)
+  if (!a) return
+  const icon = row.querySelector('.app-icon')
+  if (icon) {
+    icon.outerHTML = appIconHtml(a)
+    bindIconErr(row)
+  }
+  const nm = row.querySelector('.app-name')
+  if (nm) nm.textContent = nameOf(pkg)
+  const pk = row.querySelector('.app-pkg')
+  if (pk) pk.innerHTML = labelOf(pkg) ? esc(pkg) : appMetaLine(a)
+}
+
+function applyName(pkg, data) {
+  if (!data) return
+  state.appNames[pkg] = { label: data.label || '', icon: data.icon || '', vc: data.vc || 0 }
+  refreshAppRow(pkg)
+  if (drawerPkg === pkg) paintDrawerHead(pkg)
+}
+
+function paintDrawerHead(pkg) {
+  const a = state.apps.find((x) => x.pkg === pkg) || { pkg }
+  const title = $('#drawerPkg')
+  if (title) {
+    title.innerHTML = `${appIconHtml(a, 'lg')}<span class="drawer-name">${esc(nameOf(pkg))}</span>`
+    bindIconErr(title)
+  }
+  const sub = $('#drawerSub')
+  if (sub) {
+    const dev = state.devices.find((x) => x.serial === state.current) || {}
+    const bits = [pkg]
+    if (a.versionName) bits.push('v' + a.versionName)
+    bits.push(a.system ? '系统应用' : '第三方应用')
+    if (dev.model) bits.push(dev.model)
+    sub.textContent = bits.join(' · ')
+  }
+}
+
+async function fillNames() {
+  if (state.nameFill.on) return
+  const d = requireOnline()
+  if (!d) return
+  const list = filteredApps().filter((a) => !labelOf(a.pkg))
+  if (!list.length) {
+    toast('当前列表的名称都补全了', 'success')
+    return
+  }
+  if (list.length > 3) {
+    const big = list.filter((a) => a.system).length
+    if (!confirm(`将解析 ${list.length} 个应用的名称与图标（其中系统应用 ${big} 个）。\n\n只读 APK 关键段，大包仍需数十秒到数分钟。可以随时点「停止」。继续？`))
+      return
+  }
+  state.nameFill = { on: true, stop: false, total: list.length, done: 0, cur: '', detail: '' }
+  setAppTick()
+  let okN = 0
+  let badN = 0
+  for (const a of list) {
+    if (state.nameFill.stop) break
+    if (state.current !== d.serial) break
+    state.nameFill.cur = nameOrPkgCur(a.pkg)
+    state.nameFill.detail = ''
+    setAppTick()
+    const r = await api.apps.names(d.serial, a.pkg, a.versionCode)
+    if (r.ok) {
+      okN++
+      applyName(a.pkg, r.data)
+    } else {
+      badN++
+    }
+    state.nameFill.done++
+    setAppTick()
+  }
+  const stopped = state.nameFill.stop
+  const done = state.nameFill.done
+  state.nameFill = { on: false, stop: false, total: 0, done: 0, cur: '', detail: '' }
+  renderApps()
+  toast(
+    `补全名称：成功 ${okN}，失败 ${badN}${stopped ? `，已停止（${done}/${list.length}）` : ''}`,
+    badN ? 'error' : 'success'
+  )
+}
+
+function nameOrPkgCur(pkg) {
+  return labelOf(pkg) || pkg
+}
+
+async function loadNameCache() {
+  const r = await api.apps.namesCache()
+  if (r.ok && r.data) state.appNames = r.data
+}
+
+function setAppTick() {
+  const el = $('#appTick')
+  const f = state.nameFill
+  if (f.on) {
+    const p = f.total ? Math.round((f.done / f.total) * 100) : 0
+    el.innerHTML = `<span class="spinner"></span>补全名称 ${f.done}/${f.total}（${p}%）${
+      f.cur ? ' · ' + esc(f.cur) : ''
+    }${f.detail ? ' · <span class="dim">' + esc(f.detail) + '</span>' : ''}　<a href="#" id="nameStop" style="color:#ffcf6e">停止</a>`
+    const s = document.getElementById('nameStop')
+    if (s) s.onclick = (e) => {
+      e.preventDefault()
+      f.stop = true
+    }
+    return
+  }
+  if (state.appsMeta.loading) {
+    el.innerHTML = '<span class="spinner"></span>补全版本信息…'
+  } else {
+    el.textContent = state.apps.length ? `总 ${state.apps.length} · ${new Date().toLocaleTimeString()}` : ''
+  }
+}
+
+// ------------------------------------------------------------ 拖拽安装 APK
+
+const APK_RE = /\.(apk|apks|xapk)$/i
+const isApkPath = (p) => APK_RE.test(p)
+const baseName = (p) => p.split(/[\\/]/).pop()
+
+function pathsFromFileList(files) {
+  const out = []
+  for (const f of Array.from(files || [])) {
+    const p = api.files.pathOf(f)
+    if (p) out.push(p)
+  }
+  return out
+}
+
+function dropHasFiles(e) {
+  const dt = e.dataTransfer
+  if (!dt) return false
+  const types = Array.from(dt.types || [])
+  return types.includes('Files')
+}
+
+/** 把一批本地 apk 安装到指定设备，逐个执行并回报进度 */
+async function installTo(serial, paths) {
+  const d = deviceBySerial(serial)
+  if (!d) return toast('设备已断开', 'error')
+  if (d.state !== 'device') return toast(`设备未就绪（${STATE_TEXT[d.state] || d.state}），无法安装`, 'error')
+
+  const apks = paths.filter(isApkPath)
+  if (!apks.length) return toast('只支持 .apk / .apks / .xapk 文件', 'error')
+
+  const name = d.model || serial
+  const results = []
+  for (let i = 0; i < apks.length; i++) {
+    const p = apks[i]
+    toast(`(${i + 1}/${apks.length}) 正在安装 ${baseName(p)} → ${name}`)
+    const r = await api.apps.install(serial, [p])
+    if (!r.ok) results.push({ file: p, ok: false, message: r.error })
+    else results.push(...r.data.map((x) => ({ ...x, file: p })))
+  }
+
+  const bad = results.filter((x) => !x.ok)
+  const okCount = results.length - bad.length
+  const detail = bad
+    .map((x) => `✘ ${baseName(x.file)}：${(x.message || '未知原因').replace(/\s+/g, ' ').slice(0, 110)}`)
+    .join('\n')
+  toast(`安装完成：成功 ${okCount} / ${results.length}${detail ? '\n' + detail : ''}`, bad.length ? 'error' : 'success')
+
+  if (state.current === serial) loadApps(true)
+  return results
+}
+
+function bindFileDrop() {
+  const hint = $('#dropHint')
+  let depth = 0
+
+  const showHint = (title, sub) => {
+    $('#dropHintTitle').textContent = title
+    $('#dropHintSub').textContent = sub
+    hint.classList.remove('hidden')
+  }
+  const hideHint = () => hint.classList.add('hidden')
+  const reset = () => {
+    depth = 0
+    hideHint()
+    document.body.classList.remove('file-drop-active')
+    $$('#deviceList .dev-item').forEach((el) => el.classList.remove('drop-target'))
+  }
+
+  window.addEventListener('dragenter', (e) => {
+    if (!dropHasFiles(e)) return
+    depth++
+    document.body.classList.add('file-drop-active')
+    showHint('松开鼠标即可开始', '拖到左侧「已连接设备」= 安装 APK；拖进「文件」页 = 上传到手机')
+  })
+  window.addEventListener('dragleave', (e) => {
+    if (!dropHasFiles(e)) return
+    depth = Math.max(0, depth - 1)
+    if (!depth) reset()
+  })
+  window.addEventListener('dragover', (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+  })
+  window.addEventListener('drop', (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    const onDevice = e.target && e.target.closest && e.target.closest('.dev-item')
+    const onFs = e.target && e.target.closest && e.target.closest('#fsList')
+    reset()
+    if (onDevice || onFs) return // 设备行 / 文件列表自己处理
+    const paths = pathsFromFileList(e.dataTransfer.files)
+    if (!paths.length) return
+    if (paths.some(isApkPath)) {
+      toast('把 APK 拖到左侧「已连接设备」里的目标手机上才会安装', 'error')
+    } else {
+      toast('拖到左侧设备可安装 APK，拖进「文件」页可上传到手机', 'error')
+    }
+  })
+  // 防止文件被拖进窗口时跳转页面
+  window.addEventListener('dragover', (e) => e.preventDefault())
+  window.addEventListener('drop', (e) => e.preventDefault())
+}
+
+// ------------------------------------------------------------ 文件管理
+
+function fmtSize(n) {
+  const v = Number(n) || 0
+  if (v < 1024) return v + ' B'
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let x = v / 1024
+  let i = 0
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024
+    i++
+  }
+  return (x >= 100 || i === 0 ? x.toFixed(0) : x.toFixed(1)) + ' ' + units[i]
+}
+
+function fsKind(name, dir) {
+  if (dir) return 'dir'
+  const n = String(name).toLowerCase()
+  if (/\.(apk|apks|xapk)$/.test(n)) return 'apk'
+  if (/\.(png|jpe?g|webp|gif|bmp|heic)$/.test(n)) return 'img'
+  if (/\.(zip|rar|7z|gz|tar)$/.test(n)) return 'zip'
+  return ''
+}
+
+function fsParent(p) {
+  const clean = String(p || '/').replace(/\/+$/, '')
+  if (!clean || clean === '/') return '/'
+  const i = clean.lastIndexOf('/')
+  return i <= 0 ? '/' : clean.slice(0, i)
+}
+
+function fsJoin(dir, name) {
+  const d = String(dir || '/').replace(/\/+$/, '')
+  return d + '/' + String(name).replace(/^\/+/, '')
+}
+
+function visibleFsEntries() {
+  if (state.fs.showHidden) return state.fs.entries
+  return state.fs.entries.filter((e) => !e.name.startsWith('.'))
+}
+
+function fsSelItems() {
+  return state.fs.entries.filter((e) => state.fs.sel.has(e.name))
+}
+
+function updateFsInfo() {
+  const el = $('#fsSel')
+  const n = state.fs.sel.size
+  if (!n) {
+    el.textContent = '未选择'
+    el.style.color = ''
+    return
+  }
+  const items = fsSelItems()
+  const total = items.reduce((s, e) => s + (e.dir ? 0 : e.size), 0)
+  el.textContent = `已选 ${n} 个${total ? ' · ' + fmtSize(total) : ''}`
+  el.style.color = 'var(--accent2)'
+}
+
+function renderFs() {
+  const list = $('#fsList')
+  const { path: p, entries, loading } = state.fs
+  const shown = visibleFsEntries()
+  $('#fsPath').value = p
+  if (loading) {
+    list.innerHTML = `<div class="fs-empty">正在读取 ${esc(p)} …</div>`
+    $('#fsCount').textContent = '加载中'
+    return
+  }
+  if (state.fs.error) {
+    list.innerHTML = `<div class="fs-err">${esc(state.fs.error)}</div>`
+  } else if (!shown.length) {
+    list.innerHTML = '<div class="fs-empty">空目录</div>'
+  } else {
+    list.innerHTML = shown
+      .map((e) => {
+        const kind = fsKind(e.name, e.dir)
+        const glyph = { dir: 'D', apk: 'A', img: 'P', zip: 'Z' }[kind] || 'F'
+        const cls = `fs-row compact${e.dir ? ' is-dir' : ''}${state.fs.sel.has(e.name) ? ' picked' : ''}`
+        const tip = [e.name + (e.link ? ' → ' + e.link : ''), e.mode, e.owner && '属主 ' + e.owner]
+          .filter(Boolean)
+          .join('\n')
+        return (
+          `<div class="${cls}" data-name="${esc(e.name)}" title="${esc(tip)}">` +
+          `<span class="fs-ico ${kind}">${glyph}</span>` +
+          `<span class="fs-name">${esc(e.name)}${e.dir ? '/' : ''}</span>` +
+          `<span class="fs-size">${e.dir ? '—' : fmtSize(e.size)}</span>` +
+          `<span class="fs-own">${esc(e.owner || '')}</span>` +
+          `<span class="fs-time">${esc(e.mtime || '')}</span>` +
+          '</div>'
+        )
+      })
+      .join('')
+  }
+  $('#fsCount').textContent = `${shown.length} 项 · ${p}${state.fs.showHidden ? '' : '（隐藏项已折叠）'}`
+  // 常用目录标签跟随当前位置高亮（含子目录）
+  $$('.fs-quick .chip[data-fs]').forEach((b) => {
+    const t = b.dataset.fs
+    const on = p === t || (t !== '/sdcard' && p.startsWith(t + '/')) || (t === '/sdcard' && p === '/sdcard')
+    b.classList.toggle('active', on)
+  })
+  updateFsInfo()
+}
+
+async function fsLoad(p) {
+  const target = p || state.fs.path || '/sdcard'
+  state.fs.path = target
+  state.fs.sel.clear()
+  state.fs.error = ''
+  if (!state.current) {
+    state.fs.entries = []
+    state.fs.loading = false
+    $('#fsPath').value = target
+    $('#fsList').innerHTML = '<div class="empty-mini">先选一台设备</div>'
+    $('#fsCount').textContent = '—'
+    return
+  }
+  state.fs.loading = true
+  state.fs.serial = state.current
+  renderFs()
+  const r = await api.fs.list(state.current, target)
+  state.fs.loading = false
+  if (!r.ok) {
+    state.fs.entries = []
+    state.fs.error = r.error
+  } else {
+    state.fs.path = r.data.path
+    state.fs.entries = r.data.entries || []
+  }
+  renderFs()
+}
+
+async function fsDownload(items, opts = {}) {
+  const list = items && items.length ? items : fsSelItems()
+  if (!list.length) return toast('先在列表里点选要下载的文件', 'error')
+  let dir = state.fs.localDir || ''
+  if (opts.ask) {
+    const picked = await api.fs.pickDir()
+    if (!picked.ok) return toast('选择目录失败：' + picked.error, 'error')
+    if (picked.data.canceled) return
+    dir = picked.data.dir
+  }
+  return xfPullFromDevice(list, dir || state.lf.path || '')
+}
+
+async function fsUpload(paths) {
+  const locals = (paths || []).filter(Boolean)
+  if (!locals.length) {
+    const picked = await api.fs.pickUploads()
+    if (!picked.ok) return toast('选择文件失败：' + picked.error, 'error')
+    if (picked.data.canceled) return
+    return fsUpload(picked.data.files)
+  }
+  if (!state.current) return toast('先选一台设备', 'error')
+  return xfPushToDevice(locals)
+}
+
+// ------------------------------------------------ 本机文件（双栏左半边）
+
+function lfSep(d) {
+  return String(d || '').includes('\\') ? '\\' : '/'
+}
+
+function lfJoin(dir, name) {
+  const d = String(dir || '').replace(/[\\/]+$/, '')
+  return d + lfSep(d) + String(name).replace(/^[\\/]+/, '')
+}
+
+function lfParent(p) {
+  const d = String(p || '').replace(/[\\/]+$/, '')
+  const i = Math.max(d.lastIndexOf('\\'), d.lastIndexOf('/'))
+  if (i <= 0) return d
+  const parent = d.slice(0, i)
+  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent || '/'
+}
+
+function lfSelPaths() {
+  return state.lf.entries.filter((e) => state.lf.sel.has(e.name) && !e.dir).map((e) => lfJoin(state.lf.path, e.name))
+}
+
+function renderLf() {
+  const box = $('#lfList')
+  const { path: p, entries, loading } = state.lf
+  $('#lfPath').value = p || ''
+  if (loading) {
+    box.innerHTML = '<div class="fs-empty">读取中…</div>'
+    $('#lfCount').textContent = '加载中'
+    return
+  }
+  if (state.lf.error) {
+    box.innerHTML = `<div class="fs-err">${esc(state.lf.error)}</div>`
+  } else if (!entries.length) {
+    box.innerHTML = '<div class="fs-empty">空目录</div>'
+  } else {
+    box.innerHTML = entries
+      .map((e) => {
+        const kind = e.dir ? 'dir' : fsKind(e.name, false)
+        const glyph = { dir: 'D', apk: 'A', img: 'P', zip: 'Z' }[kind] || 'F'
+        const cls = `fs-row lf-row${e.dir ? ' is-dir' : ''}${state.lf.sel.has(e.name) ? ' picked' : ''}`
+        return (
+          `<div class="${cls}" data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(e.mtime || '')}">` +
+          `<span class="fs-ico ${kind}">${glyph}</span>` +
+          `<span class="fs-name">${esc(e.name)}${e.dir ? '\\' : ''}</span>` +
+          `<span class="fs-size">${e.dir ? '—' : fmtSize(e.size)}</span>` +
+          `<span class="fs-time">${esc(e.mtime || '')}</span>` +
+          '</div>'
+        )
+      })
+      .join('')
+  }
+  const n = entries.length
+  $('#lfCount').textContent = `${n} 项`
+  const selN = [...state.lf.sel].length
+  const selEl = $('#lfSel')
+  selEl.textContent = selN ? `已选 ${selN} 个` : '未选择'
+  selEl.style.color = selN ? 'var(--accent2)' : ''
+}
+
+async function lfLoad(dir) {
+  state.lf.loading = true
+  state.lf.error = ''
+  if (dir != null) state.lf.sel.clear()
+  if (dir) state.lf.path = dir
+  renderLf()
+  const r = await api.lf.list(state.lf.path || undefined)
+  state.lf.loading = false
+  if (!r.ok) {
+    state.lf.entries = []
+    state.lf.error = r.error
+  } else {
+    state.lf.path = r.data.path
+    state.lf.entries = r.data.entries || []
+  }
+  renderLf()
+}
+
+// ------------------------------------------------ 传输队列
+
+function renderXf() {
+  const bar = $('#xfBar')
+  const tasks = state.xf
+  if (!tasks.length) {
+    bar.classList.add('hidden')
+    return
+  }
+  bar.classList.remove('hidden')
+  const run = tasks.filter((t) => t.state === 'running' || t.state === 'queued')
+  const ok = tasks.filter((t) => t.state === 'done').length
+  const bad = tasks.filter((t) => t.state === 'error').length
+  const avg = run.length ? Math.round(run.reduce((s, t) => s + (t.percent || 0), 0) / run.length) : 0
+  $('#xfSummary').innerHTML = run.length
+    ? `传输中 ${run.length} 个 · 平均 ${avg}% · 完成 ${ok}${bad ? ' · 失败 ' + bad : ''}`
+    : `已完成 ${ok}${bad ? ' · <span style="color:#ff8f8f">失败 ' + bad + '</span>' : ''}`
+
+  const html = tasks
+    .slice()
+    .reverse()
+    .map((t) => {
+      const pct = t.state === 'done' ? 100 : Math.max(0, Math.min(100, t.percent || 0))
+      const cls = `xf-row ${t.state === 'error' ? 'err' : t.state === 'done' ? 'done' : ''}`
+      const st =
+        t.state === 'running'
+          ? '<span class="xf-state run">传输中</span>'
+          : t.state === 'queued'
+            ? '<span class="xf-state">排队</span>'
+            : t.state === 'done'
+              ? '<span class="xf-state done">完成</span>'
+              : t.state === 'canceled'
+                ? '<span class="xf-state">已取消</span>'
+                : '<span class="xf-state err">失败</span>'
+      const meta =
+        t.state === 'running'
+          ? `${pct}%${t.speed ? ' · ' + fmtRate(t.speed) : ''}`
+          : t.total
+            ? fmtSize(t.total)
+            : ''
+      const acts =
+        t.state === 'running' || t.state === 'queued'
+          ? `<button data-xf="cancel" data-id="${t.id}" title="取消">✕</button>`
+          : `<button data-xf="retry" data-id="${t.id}" title="重试">↻</button><button data-xf="cancel" data-id="${
+              t.id
+            }" title="移除记录">✕</button>`
+      return (
+        `<div class="${cls}" title="${esc(t.error || t.remote || t.local)}">` +
+        `<span class="xf-kind ${t.kind}">${t.kind === 'push' ? '↑' : '↓'}</span>` +
+        `<span class="xf-name">${esc(t.name)}</span>` +
+        `<span class="xf-bar-wrap"><span class="xf-bar-fill" style="width:${pct}%"></span></span>` +
+        `<span class="xf-meta">${meta}</span>` +
+        st +
+        `<span class="xf-acts">${acts}</span>` +
+        '</div>'
+      )
+    })
+    .join('')
+  $('#xfList').innerHTML = html
+  $('#xfList')
+    .querySelectorAll('button[data-xf]')
+    .forEach((b) => {
+      b.onclick = async () => {
+        const id = Number(b.dataset.id)
+        if (b.dataset.xf === 'retry') await api.xf.retry(id)
+        else await api.xf.cancel(id)
+      }
+    })
+}
+
+async function xfPushToDevice(paths) {
+  const d = requireOnline()
+  if (!d) return
+  const list = (paths || lfSelPaths()).filter(Boolean)
+  if (!list.length) return toast('先在本机栏里点选要上传的文件', 'error')
+  const r = await api.xf.push(d.serial, list, state.fs.path)
+  if (!r.ok) return toast('上传失败：' + r.error, 'error')
+  toast(`已加入上传队列：${list.length} 个 → ${state.fs.path}`, 'success')
+}
+
+async function xfPullFromDevice(items, localDir) {
+  const d = requireOnline()
+  if (!d) return
+  const list = items && items.length ? items : fsSelItems()
+  if (!list.length) return toast('先在手机栏里点选要下载的项目', 'error')
+  const dir = localDir || state.lf.path || state.fs.localDir || ''
+  const r = await api.xf.pull(
+    d.serial,
+    list.map((e) => ({ remote: e.path, name: e.name, dir: e.dir, size: e.size })),
+    dir || undefined
+  )
+  if (!r.ok) return toast('下载失败：' + r.error, 'error')
+  state.fs.localDir = r.data.dir
+  if (r.data.dir && r.data.dir !== state.lf.path) {
+    state.lf.path = r.data.dir
+    lfLoad(r.data.dir)
+  }
+  toast(`已加入下载队列：${list.length} 个 → ${r.data.dir}`, 'success')
+}
+
+// ------------------------------------------------ 文件信息 / du / 本机辅助
+
+async function fsShowStat(ent) {
+  const d = requireOnline()
+  if (!d) return
+  const r = await api.fs.stat(d.serial, ent.path)
+  if (!r.ok) return toast('读取失败：' + r.error, 'error')
+  const s = r.data
+  openUtil(
+    '文件信息',
+    ent.name,
+    `<div class="drawer-sec">
+      ${drawerRow('权限位', s.mode || '—', true)}
+      ${drawerRow('属主', s.owner || '—')}
+      ${drawerRow('大小', ent.dir ? '目录（点「统计大小」看总占用）' : fmtSize(s.size || ent.size))}
+      ${drawerRow('修改时间', s.mtime || ent.mtime || '—')}
+      ${drawerRow('路径', ent.path, true)}
+      ${s.raw ? `<div class="dv mono" style="margin-top:8px;word-break:break-all">${esc(s.raw)}</div>` : ''}
+    </div>`,
+    '<button class="btn ghost" data-u="copyPath">复制路径</button>'
+  )
+  $('#utilFoot').querySelector('[data-u="copyPath"]').onclick = () => copyText(ent.path)
+}
+
+async function fsDu(ent) {
+  const d = requireOnline()
+  if (!d) return
+  toast('正在统计 ' + ent.name + ' …', '')
+  const r = await api.fs.du(d.serial, ent.path)
+  if (!r.ok) return toast('统计失败：' + r.error, 'error')
+  const s = r.data
+  toast(`${ent.name} 占用 ${s.size}`, 'success')
+  openUtil(
+    '目录占用',
+    ent.name,
+    `<div class="drawer-sec">
+      ${drawerRow('du 结果', s.size, true)}
+      ${drawerRow('路径', s.path, true)}
+      <div class="dim" style="font-size:11.5px;margin-top:8px">du 会遍历整个目录，大目录（如 Android/data）在无线链路上可能要好几十秒。</div>
+    </div>`,
+    ''
+  )
+}
+
+async function lfNewDir() {
+  const name = (prompt('新建文件夹名称', '新建文件夹') || '').trim()
+  if (!name) return
+  const r = await api.lf.mkdir(lfJoin(state.lf.path, name))
+  if (!r.ok) return toast('新建失败：' + r.error, 'error')
+  toast('已创建 ' + name, 'success')
+  lfLoad(state.lf.path)
+}
+
+/** 本机某个目录下的全部文件，一次加入上传队列 */
+async function lfUploadDir(dir) {
+  const d = requireOnline()
+  if (!d) return
+  const target = dir || state.lf.path
+  const r = await api.lf.list(target)
+  if (!r.ok) return toast('读取本机目录失败：' + r.error, 'error')
+  const files = (r.data.entries || []).filter((e) => !e.dir).map((e) => lfJoin(target, e.name))
+  if (!files.length) return toast('这个目录里没有文件', 'error')
+  if (files.length > 12 && !confirm(`将把 ${files.length} 个文件上传到 ${state.fs.path}，继续？`)) return
+  return xfPushToDevice(files)
+}
+
+async function fsNewDir() {  const name = (prompt('新建文件夹名称', '新建文件夹') || '').trim()
+  if (!name) return
+  const r = await api.fs.mkdir(state.current, fsJoin(state.fs.path, name))
+  if (!r.ok) return toast('新建失败：' + r.error, 'error')
+  toast('已创建 ' + name, 'success')
+  fsLoad(state.fs.path)
+}
+
+async function fsRenameSel() {
+  const items = fsSelItems()
+  if (items.length !== 1) return toast('请只点选一个项目再重命名', 'error')
+  const it = items[0]
+  const name = (prompt('重命名为', it.name) || '').trim()
+  if (!name || name === it.name) return
+  const r = await api.fs.rename(state.current, it.path, fsJoin(state.fs.path, name))
+  if (!r.ok) return toast('重命名失败：' + r.error, 'error')
+  toast('已重命名为 ' + name, 'success')
+  fsLoad(state.fs.path)
+}
+
+async function fsDeleteSel() {
+  const items = fsSelItems()
+  if (!items.length) return toast('先点选要删除的项目', 'error')
+  const names = items.slice(0, 5).map((e) => e.name).join('、') + (items.length > 5 ? ' 等' : '')
+  if (!confirm(`确定删除这 ${items.length} 个项目？\n${names}\n\n删除后无法恢复。`)) return
+  const btn = $('#fsDelete')
+  setBusy(btn, true, '删除中')
+  const r = await api.fs.remove(state.current, items.map((e) => e.path))
+  setBusy(btn, false, '删除')
+  if (!r.ok) return toast('删除失败：' + r.error, 'error')
+  const bad = r.data.filter((x) => !x.ok)
+  toast(
+    `删除完成：成功 ${r.data.length - bad.length} / ${r.data.length}` +
+      (bad.length ? '\n✘ ' + bad.map((x) => baseName(x.path) + '：' + (x.message || '')).join('；') : ''),
+    bad.length ? 'error' : 'success'
+  )
+  fsLoad(state.fs.path)
+}
+
+function bindFs() {
+  $('#fsReload').addEventListener('click', () => fsLoad(state.fs.path))
+  $('#fsUp').addEventListener('click', () => fsLoad(fsParent(state.fs.path)))
+  $('#fsGo').addEventListener('click', () => {
+    const v = $('#fsPath').value.trim()
+    if (v) fsLoad(v)
+  })
+  $('#fsPath').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return
+    const v = e.target.value.trim()
+    if (v) fsLoad(v)
+  })
+  // 常用目录快捷标签（注意：容器是 .fs-quick，没有 id，之前写成 #fsQuick 导致整排点了没反应）
+  $$('.fs-quick .chip[data-fs]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const p = b.dataset.fs
+      if (!p || !requireOnline()) return
+      fsLoad(p)
+    })
+  )
+  $('#fsHidden').addEventListener('change', (e) => {
+    state.fs.showHidden = e.target.checked
+    if (!state.fs.showHidden) {
+      for (const name of Array.from(state.fs.sel)) {
+        if (name.startsWith('.')) state.fs.sel.delete(name)
+      }
+    }
+    renderFs()
+  })
+  $('#fsOpenLocal').addEventListener('click', () => {
+    if (!state.fs.localDir) return toast('还没有下载过文件', 'error')
+    api.fs.openLocal(state.fs.localDir)
+  })
+  $('#fsNewDir').addEventListener('click', () => requireOnline() && fsNewDir())
+  $('#fsRename').addEventListener('click', () => requireOnline() && fsRenameSel())
+  $('#fsDelete').addEventListener('click', () => requireOnline() && fsDeleteSel())
+  $('#fsDownload').addEventListener('click', () => requireOnline() && fsDownload())
+  $('#fsUpload').addEventListener('click', () => requireOnline() && fsUpload())
+
+  const list = $('#fsList')
+  list.addEventListener('click', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return
+    const name = row.dataset.name
+    if (state.fs.sel.has(name)) state.fs.sel.delete(name)
+    else state.fs.sel.add(name)
+    row.classList.toggle('picked', state.fs.sel.has(name))
+    updateFsInfo()
+  })
+  list.addEventListener('dblclick', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return
+    const ent = state.fs.entries.find((x) => x.name === row.dataset.name)
+    if (!ent) return
+    if (ent.dir) fsLoad(ent.path)
+    else if (/\.(png|jpe?g|gif|webp|bmp|txt|log|json|xml|md|csv)$/i.test(ent.name)) previewRemote(ent)
+    else fsDownload([ent], { btn: false })
+  })
+
+  // 右键菜单：文件/目录的常用操作
+  list.addEventListener('contextmenu', (e) => {
+    e.preventDefault()
+    const row = e.target.closest('.fs-row')
+    if (!row) {
+      return showMenu(e, [
+        { label: '新建文件夹', onClick: () => fsNewDir() },
+        { label: '上传文件到此处', onClick: () => fsUpload() },
+        { label: '刷新', onClick: () => fsLoad(state.fs.path) },
+        { label: '复制当前路径', onClick: () => copyText(state.fs.path) }
+      ])
+    }
+    const ent = state.fs.entries.find((x) => x.name === row.dataset.name)
+    if (!ent) return
+    if (!state.fs.sel.has(ent.name)) {
+      state.fs.sel.clear()
+      state.fs.sel.add(ent.name)
+      renderFs()
+    }
+    const items = [
+      {
+        label: ent.dir ? '进入目录' : '下载到本机',
+        onClick: () => (ent.dir ? fsLoad(ent.path) : fsDownload([ent], { btn: false }))
+      }
+    ]
+    if (!ent.dir) items.push({ label: '下载到…（选目录）', onClick: () => fsDownload([ent], { ask: true, btn: false }) })
+    if (!ent.dir) items.push({ label: '预览（图片 / 文本 / APK）', onClick: () => previewRemote(ent) })
+    if (ent.dir) items.push({ label: '下载这个目录', onClick: () => fsDownload([ent], { btn: false }) })
+    items.push(
+      { label: '文件信息（权限/属主）', onClick: () => fsShowStat(ent) },
+      { label: '复制路径', onClick: () => copyText(ent.path) },
+      { label: '复制名称', onClick: () => copyText(ent.name) },
+      { label: '重命名', onClick: () => fsRenameSel() },
+      { label: '上传文件到此处', onClick: () => fsUpload() },
+      { label: '刷新', onClick: () => fsLoad(state.fs.path) },
+      { label: '删除', danger: true, onClick: () => fsDeleteSel() }
+    )
+    if (ent.dir) items.splice(items.length - 1, 0, { label: '统计目录大小（du）', onClick: () => fsDu(ent) })
+    showMenu(e, items)
+  })
+
+  // 本机栏
+  $('#lfHome').addEventListener('click', async () => {
+    const r = await api.lf.home()
+    if (r.ok) lfLoad(r.data.downloads || r.data.home)
+  })
+  $('#lfUp').addEventListener('click', () => lfLoad(lfParent(state.lf.path)))
+  $('#lfRefresh').addEventListener('click', () => lfLoad(state.lf.path))
+  $('#lfPickDir').addEventListener('click', async () => {
+    const picked = await api.fs.pickDir()
+    if (!picked.ok) return toast('选择目录失败：' + picked.error, 'error')
+    if (picked.data.canceled) return
+    lfLoad(picked.data.dir)
+  })
+  $('#lfOpenDir').addEventListener('click', () => state.lf.path && api.lf.open(state.lf.path))
+  $('#lfUpload').addEventListener('click', () => xfPushToDevice())
+  $('#lfPullHere').addEventListener('click', () => requireOnline() && xfPullFromDevice(null, state.lf.path))
+  $('#lfPath').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') lfLoad($('#lfPath').value.trim())
+  })
+
+  const lfBox = $('#lfList')
+  lfBox.addEventListener('click', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return
+    const name = row.dataset.name
+    if (e.ctrlKey) {
+      if (state.lf.sel.has(name)) state.lf.sel.delete(name)
+      else state.lf.sel.add(name)
+    } else {
+      state.lf.sel.clear()
+      state.lf.sel.add(name)
+    }
+    renderLf()
+  })
+  lfBox.addEventListener('dblclick', async (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return
+    const ent = state.lf.entries.find((x) => x.name === row.dataset.name)
+    if (!ent) return
+    if (ent.dir) return lfLoad(lfJoin(state.lf.path, ent.name))
+    const r = await api.lf.open(lfJoin(state.lf.path, ent.name))
+    if (r.ok && r.data.error) toast('打不开这个文件：' + r.data.error, 'error')
+  })
+  lfBox.addEventListener('contextmenu', (e) => {
+    e.preventDefault()
+    const row = e.target.closest('.fs-row')
+    const ent = row ? state.lf.entries.find((x) => x.name === row.dataset.name) : null
+    if (!ent) {
+      return showMenu(e, [
+        { label: '上传本目录全部文件', onClick: () => lfUploadDir() },
+        { label: '在资源管理器打开', onClick: () => api.lf.open(state.lf.path) },
+        { label: '新建文件夹', onClick: () => lfNewDir() },
+        { label: '刷新', onClick: () => lfLoad(state.lf.path) },
+        { label: '复制当前路径', onClick: () => copyText(state.lf.path) }
+      ])
+    }
+    const full = lfJoin(state.lf.path, ent.name)
+    if (!state.lf.sel.has(ent.name)) {
+      state.lf.sel.clear()
+      state.lf.sel.add(ent.name)
+      renderLf()
+    }
+    showMenu(e, [
+      {
+        label: ent.dir ? '进入目录' : '上传到手机当前目录',
+        onClick: () => (ent.dir ? lfLoad(full) : xfPushToDevice([full]))
+      },
+      ent.dir
+        ? { label: '上传本目录全部文件', onClick: () => lfUploadDir(full) }
+        : { label: '用系统程序打开', onClick: () => api.lf.open(full) },
+      { label: '在资源管理器里显示', onClick: () => api.lf.reveal(full) },
+      { label: '复制完整路径', onClick: () => copyText(full) },
+      { label: '刷新', onClick: () => lfLoad(state.lf.path) }
+    ])
+  })
+
+  // 传输队列
+  $('#xfToggle').addEventListener('click', () => {
+    const bar = $('#xfBar')
+    bar.classList.toggle('collapsed')
+    $('#xfToggle').textContent = bar.classList.contains('collapsed') ? '▸' : '▾'
+  })
+  $('#xfClear').addEventListener('click', async () => {
+    await api.xf.clearDone()
+  })
+  if (api.xf && api.xf.onUpdate) {
+    api.xf.onUpdate((list) => {
+      state.xf = list || []
+      renderXf()
+    })
+    api.xf.list().then((r) => {
+      if (r.ok) {
+        state.xf = r.data || []
+        renderXf()
+      }
+    })
+  }
+
+  // 本机文件拖进列表 = 上传到当前目录
+  let depth = 0
+  list.addEventListener('dragenter', (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    depth++
+    list.classList.add('drag-over')
+  })
+  list.addEventListener('dragover', (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+  })
+  list.addEventListener('dragleave', () => {
+    depth = Math.max(0, depth - 1)
+    if (!depth) list.classList.remove('drag-over')
+  })
+  list.addEventListener('drop', (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    depth = 0
+    list.classList.remove('drag-over')
+    const paths = pathsFromFileList(e.dataTransfer.files)
+    if (!paths.length) return
+    fsUpload(paths)
+  })
+}
+
+// ------------------------------------------------------------ 性能与稳定性
+
+function fmtRate(bps) {
+  if (bps == null) return '—'
+  if (bps < 1024) return Math.round(bps) + ' B/s'
+  if (bps < 1024 * 1024) return (bps / 1024).toFixed(1) + ' KB/s'
+  return (bps / 1024 / 1024).toFixed(2) + ' MB/s'
+}
+
+function drawSpark(cv, values, opts = {}) {
+  const dpr = window.devicePixelRatio || 1
+  const w = cv.clientWidth || 120
+  const h = cv.clientHeight || 56
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr)
+    cv.height = Math.round(h * dpr)
+  }
+  const ctx = cv.getContext('2d')
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, w, h)
+
+  // 背景网格
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)'
+  ctx.lineWidth = 1
+  for (let i = 1; i < 3; i++) {
+    const y = (h / 3) * i
+    ctx.beginPath()
+    ctx.moveTo(0, y + 0.5)
+    ctx.lineTo(w, y + 0.5)
+    ctx.stroke()
+  }
+
+  const vals = (values || []).filter((v) => v != null && !Number.isNaN(v))
+  if (vals.length < 2) return
+  let max = opts.max
+  if (!max) {
+    max = Math.max(...vals)
+    max = max > 0 ? max * 1.2 : 1
+  }
+  const n = vals.length
+  const stepX = w / Math.max(1, n - 1)
+  const yOf = (v) => h - Math.max(0, Math.min(1, v / max)) * (h - 3) - 1.5
+
+  const color = opts.color || '#4c8dff'
+  ctx.beginPath()
+  ctx.moveTo(0, yOf(vals[0]))
+  for (let i = 1; i < n; i++) ctx.lineTo(i * stepX, yOf(vals[i]))
+  ctx.strokeStyle = color
+  ctx.lineWidth = 1.6
+  ctx.lineJoin = 'round'
+  ctx.stroke()
+
+  ctx.lineTo((n - 1) * stepX, h)
+  ctx.lineTo(0, h)
+  ctx.closePath()
+  const grad = ctx.createLinearGradient(0, 0, 0, h)
+  grad.addColorStop(0, color + '55')
+  grad.addColorStop(1, color + '00')
+  ctx.fillStyle = grad
+  ctx.fill()
+}
+
+function renderPerf() {
+  const p = state.perf
+  const last = p.last
+  const s = p.series
+
+  drawSpark($('#perfCpuChart'), s.cpu, { max: last ? last.cpuMax : 800, color: '#4c8dff' })
+  drawSpark($('#perfMemChart'), s.mem, { max: 100, color: '#33cc7a' })
+  drawSpark($('#perfBattChart'), s.batt, { max: 100, color: '#ffb43a' })
+  drawSpark($('#perfNetChart'), s.net, { color: '#a879ff' })
+
+  if (!last) return
+  const cpu = last.cpuPct == null ? null : Math.round(last.cpuPct)
+  $('#perfCpuVal').textContent = cpu == null ? '—' : cpu + '%'
+  $('#perfCpuSub').textContent = `${last.cores} 核 · 合计上限 ${last.cpuMax}%`
+  $('#perfCpuPeak').textContent = p.peak.cpu ? '峰 ' + Math.round(p.peak.cpu) + '%' : '—'
+
+  $('#perfMemVal').textContent = last.memPct + '%'
+  $('#perfMemSub').textContent = `已用 ${fmtSize(last.memUsed)} / ${fmtSize(last.memTotal)}`
+  $('#perfMemPeak').textContent = p.peak.mem ? '峰 ' + Math.round(p.peak.mem) + '%' : '—'
+
+  $('#perfBattVal').textContent = (last.level == null ? '—' : last.level + '%')
+  const temps = []
+  if (last.battTemp != null) temps.push(`${last.battTemp.toFixed(1)}℃ 电池`)
+  if (last.socTemp != null) temps.push(`${last.socTemp.toFixed(1)}℃ SoC`)
+  $('#perfBattSub').textContent = temps.join(' · ') || '温度不可读'
+  $('#perfBattPeak').textContent = p.peak.battTemp ? '峰 ' + p.peak.battTemp.toFixed(1) + '℃' : '—'
+
+  $('#perfNetVal').textContent = '↓ ' + fmtRate(last.rxBps)
+  $('#perfNetSub').textContent = '↑ ' + fmtRate(last.txBps) + ` · 累计 ↓ ${fmtSize(last.rxTotal)} / ↑ ${fmtSize(last.txTotal)}`
+  $('#perfNetPeak').textContent = p.peak.net ? '峰 ' + fmtRate(p.peak.net) : '—'
+
+  $('#perfStat').textContent = `${s.cpu.length} 个采样点 · 每 ${p.interval / 1000} 秒 · ${last.rxBps == null ? '等待下一次采样算速率' : '采集中'}`
+}
+
+async function perfTick() {
+  const p = state.perf
+  if (!p.running || !state.current) return
+  const serial = state.current
+  const r = await api.perf.sample(serial)
+  if (!p.running || state.current !== serial) return
+  if (r.ok) {
+    const d = r.data
+    p.last = d
+    const push = (arr, v) => {
+      arr.push(v)
+      if (arr.length > 120) arr.shift()
+    }
+    push(p.series.cpu, d.cpuPct == null ? 0 : d.cpuPct)
+    push(p.series.mem, d.memPct)
+    push(p.series.batt, d.level == null ? 0 : d.level)
+    push(p.series.net, d.rxBps == null ? 0 : d.rxBps)
+    p.peak.cpu = Math.max(p.peak.cpu, d.cpuPct || 0)
+    p.peak.mem = Math.max(p.peak.mem, d.memPct || 0)
+    p.peak.battTemp = Math.max(p.peak.battTemp, d.battTemp || 0)
+    p.peak.net = Math.max(p.peak.net, d.rxBps || 0)
+    p.errors = 0
+    renderPerf()
+  } else {
+    p.errors++
+    $('#perfStat').textContent = `采样失败 ${p.errors} 次：${r.error}`
+  }
+  if (p.running) p.timer = setTimeout(perfTick, p.interval)
+}
+
+function perfStart() {
+  if (!state.current) return toast('先选一台设备', 'error')
+  const p = state.perf
+  if (p.running) return
+  p.running = true
+  p.errors = 0
+  $('#perfToggle').textContent = '暂停采样'
+  $('#perfStat').textContent = '采集中…'
+  perfTick()
+}
+
+function perfStop() {
+  const p = state.perf
+  p.running = false
+  if (p.timer) clearTimeout(p.timer)
+  p.timer = null
+  $('#perfToggle').textContent = '开始采样'
+}
+
+function perfReset() {
+  perfStop()
+  appTrackStop()
+  state.perf = {
+    running: false,
+    timer: null,
+    interval: state.perf.interval,
+    last: null,
+    errors: 0,
+    series: { cpu: [], mem: [], batt: [], net: [] },
+    peak: { cpu: 0, mem: 0, battTemp: 0, net: 0 },
+    app: { pkg: '', running: false, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null }
+  }
+  renderPerf()
+  renderAppTrack()
+}
+
+async function loadProcs() {
+  const d = requireOnline()
+  if (!d) return
+  const list = $('#perfProcList')
+  list.innerHTML = '<div class="empty-mini">读取中…</div>'
+  const r = await api.perf.procs(d.serial, 18)
+  if (!r.ok) {
+    list.innerHTML = `<div class="fs-err">${esc(r.error)}</div>`
+    return
+  }
+  const rows = r.data.rows || []
+  if (!rows.length) {
+    list.innerHTML = '<div class="empty-mini">没取到进程（部分 ROM 限制了 top 输出）</div>'
+    return
+  }
+  list.innerHTML = rows
+    .map((p) => {
+      const hot = p.cpu >= 25 ? ' hot' : ''
+      const title = `${p.name}${p.pkg ? ' · ' + p.pkg : ''} · PID ${p.pid} · ${p.user} · 内存占比 ${p.memPct}%`
+      return (
+        `<div class="proc-row" title="${esc(title)}">` +
+        `<span class="proc-name">${esc(p.name)}</span>` +
+        `<span class="proc-cpu${hot}">${p.cpu.toFixed(1)}%</span>` +
+        `<span class="proc-mem">${esc(p.res)}</span>` +
+        `<button class="proc-kill" data-pkg="${esc(p.pkg || '')}" data-name="${esc(p.name)}" ${
+          p.pkg ? '' : 'disabled style="opacity:0"'
+        }>强停</button>` +
+        '</div>'
+      )
+    })
+    .join('')
+  $$('#perfProcList .proc-kill').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const pkg = b.dataset.pkg
+      if (!pkg) return
+      if (!confirm(`强制停止 ${pkg}？`)) return
+      const rr = await api.perf.kill(state.current, pkg)
+      if (!rr.ok) return toast('失败：' + rr.error, 'error')
+      toast('已强停 ' + pkg, 'success')
+      loadProcs()
+    })
+  )
+}
+
+async function loadCrashes() {
+  const d = requireOnline()
+  if (!d) return
+  const list = $('#perfCrashList')
+  list.innerHTML = '<div class="empty-mini">读取中…</div>'
+  const [cr, anrs] = await Promise.all([api.perf.crashes(d.serial), api.perf.anrs(d.serial)])
+  if (!cr.ok) {
+    list.innerHTML = `<div class="fs-err">${esc(cr.error)}</div>`
+    return
+  }
+  const rows = cr.data || []
+  const anrRows = anrs.ok ? anrs.data || [] : []
+  if (!rows.length && !anrRows.length) {
+    list.innerHTML = '<div class="empty-mini">最近没有崩溃 / ANR 记录</div>'
+    return
+  }
+  const crashHtml = rows
+    .map(
+      (c) =>
+        `<div class="crash-row">` +
+        `<div class="crash-top"><span class="crash-kind ${c.kind}">${c.kind === 'anr' ? 'ANR' : '崩溃'}</span>` +
+        `<span class="crash-pkg">${esc(c.pkg || '未知应用')}</span>` +
+        `<span class="crash-time">${esc(c.time || '')}</span></div>` +
+        `<div class="crash-msg" title="${esc(c.message || '')}">${esc(c.message || '（无异常摘要，详情看 Logcat）')}</div>` +
+        '</div>'
+    )
+    .join('')
+  const anrHtml = anrRows
+    .map(
+      (a, i) =>
+        `<div class="crash-row clickable" data-anr="${i}">` +
+        `<div class="crash-top"><span class="crash-kind anr">ANR</span>` +
+        `<span class="crash-pkg">${esc(a.pkg || '未知应用')}</span>` +
+        `<span class="crash-time">${esc(a.time || '')}</span></div>` +
+        `<div class="crash-msg">${esc(a.reason || '（点开看栈）')}</div>` +
+        '</div>'
+    )
+    .join('')
+  list.innerHTML = anrHtml + crashHtml
+  list.querySelectorAll('.crash-row.clickable').forEach((row) => {
+    row.onclick = () => showAnrDetail(anrRows[Number(row.dataset.anr)])
+  })
+}
+
+// ------------------------------------------------------------ 单应用跟踪
+
+function appTrackReset() {
+  const a = state.perf.app
+  if (a.timer) clearTimeout(a.timer)
+  state.perf.app = { pkg: '', running: false, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null, tickN: 0, lastGfx: null }
+  renderAppTrack()
+}
+
+function renderAppTrack() {
+  const a = state.perf.app
+  drawSpark($('#perfFpsChart'), a.series.fps, { max: 120, color: '#33cc7a' })
+  drawSpark($('#perfAppCpuChart'), a.series.cpu, { max: 100, color: '#4c8dff' })
+  drawSpark($('#perfAppMemChart'), a.series.mem, { max: 0, color: '#a879ff' })
+  const last = a.last
+  if (!last) {
+    if (!a.running) {
+      $('#perfFpsVal').textContent = '—'
+      $('#perfAppCpuVal').textContent = '—'
+      $('#perfAppMemVal').textContent = '—'
+    }
+    return
+  }
+  $('#perfFpsVal').textContent = last.fps == null ? '—' : Math.round(last.fps) + ' FPS'
+  $('#perfFpsSub').textContent =
+    last.fps == null && last.p90 != null
+      ? `画面静止（无新增帧）· 90 线 ${last.p90}ms`
+      : last.p90 != null
+        ? `90 线 ${last.p90}ms · 掉帧 ${last.jankyPct != null ? last.jankyPct + '%' : '—'}`
+        : 'gfxinfo 统计窗口'
+  const fpsPeak = Math.max(0, ...a.series.fps)
+  $('#perfFpsPeak').textContent = fpsPeak ? '峰 ' + Math.round(fpsPeak) : '—'
+
+  $('#perfAppCpuVal').textContent = last.cpu == null ? '—' : Math.round(last.cpu) + '%'
+  $('#perfAppCpuSub').textContent = last.threads ? `${last.threads} 线程 · PID ${last.pid}` : '/proc 时间片差值'
+  const cpuPeak = Math.max(0, ...a.series.cpu)
+  $('#perfAppCpuPeak').textContent = cpuPeak ? '峰 ' + Math.round(cpuPeak) + '%' : '—'
+
+  $('#perfAppMemVal').textContent = last.rssKB ? fmtSize(last.rssKB * 1024) : '—'
+  $('#perfAppMemSub').textContent = 'VmRSS（进程常驻内存）'
+  const memPeak = Math.max(0, ...a.series.mem)
+  $('#perfAppMemPeak').textContent = memPeak ? '峰 ' + fmtSize(memPeak * 1024) : '—'
+}
+
+async function appTrackTick() {
+  const a = state.perf.app
+  if (!a.running || !state.current) return
+  const serial = state.current
+  const pkg = a.pkg
+  const t0 = Date.now()
+  // gfxinfo 在部分 ROM/无线上要好几秒，隔几拍取一次，避免把 CPU/内存曲线拖稀
+  a.tickN = (a.tickN || 0) + 1
+  const wantGfx = a.tickN === 1 || a.tickN % 3 === 0
+  const [g, p] = await Promise.all([
+    wantGfx ? api.perf.gfx(serial, pkg).catch(() => null) : Promise.resolve(a.lastGfx || null),
+    api.perf.appProc(serial, pkg)
+  ])
+  if (wantGfx) a.lastGfx = g
+  if (!a.running || a.pkg !== pkg) return
+  const dt = Math.max(0.5, (Date.now() - t0) / 1000)
+  const prev = a.last || {}
+  const push = (arr, v) => {
+    arr.push(v)
+    if (arr.length > 120) arr.shift()
+  }
+  const gfx = g && g.ok ? g.data : null
+  let fps = null
+  if (wantGfx && gfx && gfx.frames != null && prev.frames != null && gfx.frames >= prev.frames) {
+    const win = (Date.now() - (a.lastAt || Date.now())) / 1000
+    if (win > 0.5) fps = (gfx.frames - prev.frames) / win
+  }
+  let cpu = null
+  if (p && p.ok && p.data.pid) {
+    const cur = p.data
+    if (prev.ticks != null && cur.ticks >= prev.ticks) {
+      cpu = ((cur.ticks - prev.ticks) / (dt * 100)) * 100 / Math.max(1, (p.data.cores || 1))
+    }
+  }
+  a.lastAt = Date.now()
+  a.last = {
+    fps,
+    frames: gfx ? gfx.frames : prev.frames,
+    p90: gfx ? gfx.p90 : null,
+    jankyPct: gfx ? gfx.jankyPct : null,
+    cpu,
+    ticks: p && p.ok ? p.data.ticks : prev.ticks,
+    rssKB: p && p.ok ? p.data.rssKB : 0,
+    pid: p && p.ok ? p.data.pid : 0,
+    threads: p && p.ok ? p.data.threads : 0
+  }
+  if (fps != null) push(a.series.fps, Math.max(0, Math.min(144, fps)))
+  if (cpu != null) push(a.series.cpu, Math.max(0, Math.min(400, cpu)))
+  if (a.last.rssKB) push(a.series.mem, a.last.rssKB)
+  const pts = Math.max(a.series.fps.length, a.series.cpu.length, a.series.mem.length)
+  $('#perfAppStat').textContent = a.last.pid
+    ? `跟踪中 · ${a.pkg} · ${pts} 个点`
+    : `跟踪中 · ${a.pkg} · 进程未运行，先启动应用`
+  renderAppTrack()
+  if (a.running) a.timer = setTimeout(appTrackTick, 2000)
+}
+
+async function appTrackStart() {
+  const d = requireOnline()
+  if (!d) return
+  const pkg = ($('#perfPkg').value || '').trim()
+  if (!pkg) return toast('先填要跟踪的包名（应用页右键可复制）', 'error')
+  if (state.perf.app.running) return toast('已经在跟踪了，先停止', 'error')
+  const pr = await api.perf.appProc(d.serial, pkg)
+  if (pr.ok && !pr.data.pid) {
+    toast('应用没在运行，已帮你启动', '')
+    await api.apps.action(d.serial, pkg, 'launch')
+    await new Promise((r) => setTimeout(r, 3000))
+  }
+  const r = await api.perf.gfxReset(d.serial, pkg)
+  if (!r.ok) return toast('初始化帧统计失败：' + r.error, 'error')
+  state.perf.app = { pkg, running: true, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null, lastAt: Date.now() }
+  $('#perfAppStat').textContent = '跟踪中 · ' + pkg
+  $('#perfAppOut').innerHTML = ''
+  appTrackTick()
+}
+
+function appTrackStop() {
+  const a = state.perf.app
+  a.running = false
+  if (a.timer) clearTimeout(a.timer)
+  a.timer = null
+  $('#perfAppStat').textContent = a.pkg ? `已停止 · ${a.pkg}` : '未跟踪'
+}
+
+async function fpsOnce() {
+  const d = requireOnline()
+  if (!d) return
+  const pkg = ($('#perfPkg').value || '').trim()
+  if (!pkg) return toast('先填包名', 'error')
+  const btn = $('#perfFpsOnce')
+  setBusy(btn, true, '采样中')
+  await api.perf.gfxReset(d.serial, pkg)
+  await new Promise((r) => setTimeout(r, 5000))
+  const r = await api.perf.gfx(d.serial, pkg)
+  setBusy(btn, false, '测 5 秒帧率')
+  if (!r.ok) return toast('读取失败：' + r.error, 'error')
+  const g = r.data
+  const fps = g.frames == null ? null : g.frames / 5
+  $('#perfAppOut').innerHTML = `<div class="perf-out-box">
+    <div class="perf-out-title">帧率采样（5 秒窗口）</div>
+    <div class="perf-out-grid">
+      <div><b>${fps == null ? '—' : Math.round(fps)}</b><span>FPS</span></div>
+      <div><b>${g.frames == null ? '—' : g.frames}</b><span>渲染帧数</span></div>
+      <div><b>${g.jankyPct == null ? '—' : g.jankyPct + '%'}</b><span>掉帧率</span></div>
+      <div><b>${g.p50 == null ? '—' : g.p50 + 'ms'}</b><span>P50</span></div>
+      <div><b>${g.p90 == null ? '—' : g.p90 + 'ms'}</b><span>P90</span></div>
+      <div><b>${g.p99 == null ? '—' : g.p99 + 'ms'}</b><span>P99</span></div>
+    </div>
+    <div class="dim" style="font-size:11px;margin-top:6px">掉帧 ${g.janky || 0} 帧 · 卡 UI 线程 ${g.slowUi || 0} · 卡绘制 ${g.slowDraw || 0} · 丢 Vsync ${g.missedVsync || 0}</div>
+  </div>`
+}
+
+async function coldStartTest() {
+  const d = requireOnline()
+  if (!d) return
+  const pkg = ($('#perfPkg').value || '').trim()
+  if (!pkg) return toast('先填包名', 'error')
+  const btn = $('#perfCold')
+  setBusy(btn, true, '测试中')
+  const r = await api.perf.coldStart(d.serial, pkg)
+  setBusy(btn, false, '测冷启动')
+  if (!r.ok) return toast('冷启动测试失败：' + r.error, 'error')
+  const c = r.data
+  const judge = (v, good, ok) => (v == null ? '' : v <= good ? 'green' : v <= ok ? 'amber' : 'red')
+  $('#perfAppOut').innerHTML = `<div class="perf-out-box">
+    <div class="perf-out-title">冷启动（强停后启动）</div>
+    <div class="perf-out-grid">
+      <div><b class="${judge(c.thisTime, 500, 1200)}">${c.thisTime == null ? '—' : c.thisTime + 'ms'}</b><span>ThisTime 最后一个 Activity</span></div>
+      <div><b class="${judge(c.totalTime, 800, 2000)}">${c.totalTime == null ? '—' : c.totalTime + 'ms'}</b><span>TotalTime 整体</span></div>
+      <div><b>${c.waitTime == null ? '—' : c.waitTime + 'ms'}</b><span>WaitTime 含系统等待</span></div>
+    </div>
+    <div class="dim mono" style="font-size:11px;margin-top:6px">${esc(c.component)}${c.status ? ' · ' + esc(c.status) : ''}</div>
+    <div class="dim" style="font-size:11px;margin-top:4px">参考：ThisTime &lt;500ms 良好，&gt;1200ms 偏慢（低端机 / 冷启动含 dex 校验会更久）</div>
+  </div>`
+  const pane = $('#pane-perf')
+  if (pane) pane.scrollTop = 10000
+}
+
+async function loadAnrs() {
+  const d = requireOnline()
+  if (!d) return null
+  const r = await api.perf.anrs(d.serial)
+  return r.ok ? r.data : []
+}
+
+function showAnrDetail(a) {
+  openUtil(
+    'ANR 详情',
+    `${a.pkg || '未知应用'}${a.time ? ' · ' + a.time : ''}`,
+    `<div class="drawer-sec">
+      ${drawerRow('原因', a.reason || '—', true)}
+      ${a.stack ? `<div class="dv mono" style="white-space:pre-wrap;margin-top:8px">${esc(a.stack)}</div>` : ''}
+      <div class="dim" style="font-size:11px;margin-top:8px">下面是 dumpsys 原始输出的开头部分（完整栈在 /data/anr，需要 root）</div>
+      <pre class="anr-pre">${esc((a.text || '').slice(0, 6000))}</pre>
+    </div>`,
+    '<button class="btn ghost" data-u="copy">复制全文</button>'
+  )
+  const b = $('#utilFoot').querySelector('[data-u="copy"]')
+  if (b) b.onclick = () => copyText(a.text || '')
+}
+
+async function makeReport() {  const d = requireOnline()
+  if (!d) return
+  const btn = $('#perfReport')
+  setBusy(btn, true, '生成中')
+  const r = await api.perf.report(d.serial)
+  setBusy(btn, false, '生成环境报告')
+  if (!r.ok) return toast('生成失败：' + r.error, 'error')
+  toast('已生成环境报告：' + r.data.path, 'success')
+  api.misc.showItem(r.data.path)
+}
+
+function bindPerf() {
+  $('#perfToggle').addEventListener('click', () => {
+    if (state.perf.running) perfStop()
+    else perfStart()
+  })
+  $('#perfInterval').addEventListener('change', (e) => {
+    state.perf.interval = Number(e.target.value) || 2000
+    if (state.perf.running) {
+      perfStop()
+      perfStart()
+    }
+  })
+  $('#perfProcs').addEventListener('click', loadProcs)
+  $('#perfCrashes').addEventListener('click', loadCrashes)
+  $('#perfReport').addEventListener('click', makeReport)
+  $('#perfAppStart').addEventListener('click', appTrackStart)
+  $('#perfAppStop').addEventListener('click', appTrackStop)
+  $('#perfFpsOnce').addEventListener('click', fpsOnce)
+  $('#perfCold').addEventListener('click', coldStartTest)
+  window.addEventListener('resize', () => {
+    if ($('#pane-perf').classList.contains('active')) renderPerf()
+  })
+}
+
+// ------------------------------------------------------------ 应用详情抽屉
+
+let drawerPkg = ''
+
+function closeDrawer() {
+  $('#appDrawer').classList.add('hidden')
+  $('#drawerMask').classList.add('hidden')
+  $('#appDrawer').setAttribute('aria-hidden', 'true')
+  drawerPkg = ''
+}
+
+function drawerRow(k, v, mono) {
+  if (v === undefined || v === null || v === '') return ''
+  return `<div class="drow"><div class="dk">${esc(k)}</div><div class="dv${mono ? ' mono' : ''}">${esc(v)}</div></div>`
+}
+
+async function openAppDetail(pkg) {
+  const d = requireOnline()
+  if (!d) return
+  drawerPkg = pkg
+  const a = state.apps.find((x) => x.pkg === pkg) || {}
+  $('#drawerPkg').textContent = pkg
+  $('#drawerSub').textContent = [a.versionName ? 'v' + a.versionName : '', a.system ? '系统应用' : '第三方应用', d.model || '']
+    .filter(Boolean)
+    .join(' · ')
+  paintDrawerHead(pkg)
+  $('#drawerBody').innerHTML = '<div class="drawer-loading"><span class="spinner"></span>读取应用详情…</div>'
+  $('#drawerFoot').innerHTML = ''
+  $('#appDrawer').classList.remove('hidden')
+  $('#appDrawer').setAttribute('aria-hidden', 'false')
+  $('#drawerMask').classList.remove('hidden')
+
+  const r = await api.apps.detail(d.serial, pkg)
+  if (drawerPkg !== pkg) return
+  if (!r.ok) {
+    $('#drawerBody').innerHTML = `<div class="drawer-loading" style="color:#ff8f8f">读取失败：${esc(r.error)}</div>`
+    renderDrawerFoot(pkg)
+    return
+  }
+  renderDetail(pkg, r.data)
+  renderDrawerFoot(pkg)
+
+  // 详情页顺手补名称（命中缓存几乎无感）
+  if (!labelOf(pkg)) {
+    api.apps.names(d.serial, pkg, a.versionCode).then((nr) => {
+      if (nr.ok && drawerPkg === pkg) applyName(pkg, nr.data)
+    })
+  }
+}
+
+function renderDetail(pkg, i) {
+  const grantedSet = new Set(i.granted || [])
+  const perms = (i.requested || []).slice().sort()
+  const permHtml = perms.length
+    ? `<div class="perm-list">${perms
+        .map(
+          (p) =>
+            `<span class="perm ${grantedSet.has(p) ? 'on' : ''}">${esc(p.replace(/^android\.permission\./, ''))}</span>`
+        )
+        .join('')}</div>`
+    : '<div class="dv" style="color:var(--dim)">无</div>'
+
+  $('#drawerBody').innerHTML = `
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">基本信息</div>
+      ${drawerRow('包名', i.pkg, true)}
+      ${drawerRow('版本', i.versionName ? `${i.versionName}（${i.versionCode}）` : i.versionCode)}
+      ${drawerRow('SDK', `min ${i.minSdk || '?'} · target ${i.targetSdk || '?'}`)}
+      ${drawerRow('ABI', i.abi)}
+      ${drawerRow('UID', i.appId)}
+      ${drawerRow('安装时间', i.installedAt)}
+      ${drawerRow('更新时间', i.updatedAt)}
+      ${drawerRow('安装来源', i.installer)}
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">组件数量</div>
+      ${drawerRow('Activity', String(i.counts.activity))}
+      ${drawerRow('Service', String(i.counts.service))}
+      ${drawerRow('Receiver', String(i.counts.receiver))}
+      ${drawerRow('Provider', String(i.counts.provider))}
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">路径与签名</div>
+      ${drawerRow('APK 路径', i.codePath, true)}
+      ${drawerRow('数据目录', i.dataDir, true)}
+      ${drawerRow('签名', i.signature, true)}
+      ${drawerRow('标记', i.flags)}
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">权限（已授予 ${(i.granted || []).length} / 申请 ${perms.length}）</div>
+      ${permHtml}
+    </div>`
+}
+
+function renderDrawerFoot(pkg) {
+  const fd = $('#drawerFoot')
+  fd.innerHTML = `
+    <button class="btn primary" data-d="launch">启动</button>
+    <button class="btn ghost" data-d="forceStop">强停</button>
+    <button class="btn ghost" data-d="clear">清除数据</button>
+    <button class="btn ghost" data-d="export">导出 APK</button>
+    <button class="btn ghost" data-d="copy">复制包名</button>
+    <button class="btn danger" data-d="uninstall">卸载</button>`
+  $$('#drawerFoot button').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const act = b.dataset.d
+      if (act === 'copy') return copyText(pkg)
+      if (act === 'export') return exportApk(pkg)
+      const names = { launch: '启动', forceStop: '强停', clear: '清除数据', uninstall: '卸载' }
+      await appAct(pkg, act, names[act] || act)
+      if (act === 'uninstall') closeDrawer()
+    })
+  })
+}
+
+// ------------------------------------------------------------ 截图
+
+// 预览器状态：scale 为缩放倍数，x/y 为相对居中的平移像素（屏幕坐标），fitMode 表示当前是「适应窗口」
+const viewer = { w: 0, h: 0, scale: 1, x: 0, y: 0, fitMode: true, drag: null, hasImg: false }
+const ZOOM_MIN = 0.05
+const ZOOM_MAX = 12
+
+async function doScreenshot() {
+  const d = requireOnline()
+  if (!d) return
+  const btn = $('#btnShot')
+  setBusy(btn, true, '截图中')
+  const r = await api.screen.capture(d.serial)
+  setBusy(btn, false, '截取当前屏幕')
+  if (!r.ok) return toast('截图失败：' + r.error, 'error')
+  shotSetSrc(toFileUrl(r.data.path))
+  state.shots.unshift({ path: r.data.path, time: Date.now() })
+  renderShots()
+  toast('已保存：' + r.data.path.split('\\').pop(), 'success')
+}
+
+function shotSetSrc(url) {
+  const img = $('#shotImg')
+  viewer.hasImg = true
+  viewer.fitMode = true
+  viewer.x = 0
+  viewer.y = 0
+  $('#shotEmpty').hidden = true
+  img.hidden = false
+  img.onload = () => {
+    viewer.w = img.naturalWidth || 1
+    viewer.h = img.naturalHeight || 1
+    shotFit()
+  }
+  img.src = url
+  if (img.complete && img.naturalWidth) {
+    viewer.w = img.naturalWidth
+    viewer.h = img.naturalHeight
+    shotFit()
+  }
+}
+
+function shotStageSize() {
+  const st = $('#shotStage')
+  return { vw: st.clientWidth - 16, vh: st.clientHeight - 16 }
+}
+
+function shotApply() {
+  const img = $('#shotImg')
+  if (!viewer.hasImg) return
+  img.style.transform = `translate(-50%, -50%) translate(${viewer.x}px, ${viewer.y}px) scale(${viewer.scale})`
+  $('#shotZoom').textContent = Math.round(viewer.scale * 100) + '%'
+  $('#shotZoom').title = viewer.fitMode ? '当前：适应窗口' : '当前：自由缩放'
+}
+
+function shotFit() {
+  if (!viewer.hasImg) return
+  const { vw, vh } = shotStageSize()
+  if (vw <= 0 || vh <= 0) return
+  viewer.scale = Math.min(vw / viewer.w, vh / viewer.h, 1)
+  viewer.x = 0
+  viewer.y = 0
+  viewer.fitMode = true
+  shotApply()
+}
+
+// 给自检/调试用的只读快照
+function shotZoom() {
+  return { scale: viewer.scale, x: viewer.x, y: viewer.y, fit: viewer.fitMode, hasImg: viewer.hasImg }
+}
+
+function shotActualSize() {
+  if (!viewer.hasImg) return
+  viewer.scale = 1
+  viewer.x = 0
+  viewer.y = 0
+  viewer.fitMode = false
+  shotApply()
+}
+
+function clampPan() {
+  const st = $('#shotStage')
+  const halfW = (viewer.w * viewer.scale) / 2
+  const halfH = (viewer.h * viewer.scale) / 2
+  const maxX = Math.max(0, halfW - st.clientWidth / 2 + 24)
+  const maxY = Math.max(0, halfH - st.clientHeight / 2 + 24)
+  viewer.x = Math.max(-maxX, Math.min(maxX, viewer.x))
+  viewer.y = Math.max(-maxY, Math.min(maxY, viewer.y))
+}
+
+/**
+ * 以画面上某点为锚点缩放：锚点（px,py 为相对 stage 左上角的坐标）在缩放后位置不变
+ */
+function shotZoomAt(factor, px, py) {
+  if (!viewer.hasImg) return
+  const st = $('#shotStage')
+  const cur = { x: px - st.clientWidth / 2, y: py - st.clientHeight / 2 }
+  const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, viewer.scale * factor))
+  if (Math.abs(next - viewer.scale) < 1e-6) return
+  // 当前锚点对应的图像坐标（相对图像中心，scale=1 下的像素）
+  const u = (cur.x - viewer.x) / viewer.scale
+  const v = (cur.y - viewer.y) / viewer.scale
+  viewer.x = cur.x - u * next
+  viewer.y = cur.y - v * next
+  viewer.scale = next
+  viewer.fitMode = false
+  clampPan()
+  shotApply()
+}
+
+function shotZoomCenter(factor) {
+  const st = $('#shotStage')
+  shotZoomAt(factor, st.clientWidth / 2, st.clientHeight / 2)
+}
+
+function shotReset() {
+  viewer.hasImg = false
+  viewer.x = 0
+  viewer.y = 0
+  viewer.scale = 1
+  viewer.fitMode = true
+  $('#shotImg').hidden = true
+  $('#shotImg').removeAttribute('src')
+  $('#shotEmpty').hidden = false
+  $('#shotZoom').textContent = '100%'
+}
+
+function bindShotViewer() {
+  const st = $('#shotStage')
+  const img = $('#shotImg')
+
+  $('#btnShot').addEventListener('click', doScreenshot)
+  $('#btnOpenShots').addEventListener('click', () => api.screen.openFolder())
+  $('#shotIn').addEventListener('click', () => shotZoomCenter(1.25))
+  $('#shotOut').addEventListener('click', () => shotZoomCenter(1 / 1.25))
+  $('#shotFit').addEventListener('click', shotFit)
+  $('#shot1x').addEventListener('click', shotActualSize)
+
+  st.addEventListener(
+    'wheel',
+    (e) => {
+      if (!viewer.hasImg) return
+      e.preventDefault()
+      const rect = st.getBoundingClientRect()
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12
+      shotZoomAt(factor, e.clientX - rect.left, e.clientY - rect.top)
+    },
+    { passive: false }
+  )
+
+  st.addEventListener('dblclick', () => {
+    if (!viewer.hasImg) return
+    if (viewer.fitMode) shotActualSize()
+    else shotFit()
+  })
+
+  st.addEventListener('pointerdown', (e) => {
+    if (!viewer.hasImg || e.button !== 0) return
+    viewer.drag = { sx: e.clientX, sy: e.clientY, ox: viewer.x, oy: viewer.y }
+    st.classList.add('dragging')
+    st.setPointerCapture?.(e.pointerId)
+  })
+  st.addEventListener('pointermove', (e) => {
+    if (!viewer.drag) return
+    viewer.x = viewer.drag.ox + (e.clientX - viewer.drag.sx)
+    viewer.y = viewer.drag.oy + (e.clientY - viewer.drag.sy)
+    viewer.fitMode = false
+    shotApply()
+  })
+  const endDrag = () => {
+    if (!viewer.drag) return
+    viewer.drag = null
+    st.classList.remove('dragging')
+    clampPan()
+    shotApply()
+  }
+  st.addEventListener('pointerup', endDrag)
+  st.addEventListener('pointercancel', endDrag)
+  st.addEventListener('pointerleave', endDrag)
+
+  // 窗口尺寸变化后，适应模式要跟着重算
+  let rt = null
+  window.addEventListener('resize', () => {
+    if (!viewer.hasImg || !viewer.fitMode) return
+    clearTimeout(rt)
+    rt = setTimeout(shotFit, 120)
+  })
+  img.addEventListener('error', () => toast('截图文件读取失败', 'error'))
+}
+
+function renderShots() {
+  $('#shotHistory').innerHTML = state.shots
+    .slice(0, 24)
+    .map(
+      (s, i) =>
+        `<div class="shot-thumb" data-i="${i}" title="${esc(s.path)}"><img src="${toFileUrl(s.path)}" /></div>`
+    )
+    .join('')
+  $$('#shotHistory .shot-thumb').forEach((el) => {
+    el.addEventListener('click', () => {
+      const s = state.shots[Number(el.dataset.i)]
+      shotSetSrc(toFileUrl(s.path))
+    })
+  })
+}
+
+// ------------------------------------------------------------ Logcat
+
+const LOG_RE = /^(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+(\d+)\s+([VDIWEFA])\s+(.*?)\s*:\s(.*)$/
+const LEVEL_ORDER = { V: 0, D: 1, I: 2, W: 3, E: 4, F: 5, A: 6 }
+
+function parseLogLine(line) {
+  const m = line.match(LOG_RE)
+  if (!m) return { level: '', tag: '', msg: line, raw: line, time: '' }
+  return { time: m[2], pid: m[3], level: m[5], tag: m[6], msg: m[7], raw: line }
+}
+
+function passFilter(l) {
+  const st = state.log
+  if (st.level !== 'V' && (LEVEL_ORDER[l.level] ?? 0) < LEVEL_ORDER[st.level]) return false
+  if (st.tag && !(l.tag || '').toLowerCase().includes(st.tag.toLowerCase())) return false
+  if (st.keyword) {
+    let hit = false
+    try {
+      hit = new RegExp(st.keyword, 'i').test(l.raw)
+    } catch {
+      hit = l.raw.toLowerCase().includes(st.keyword.toLowerCase())
+    }
+    if (!hit) return false
+  }
+  return true
+}
+
+function renderLog(reset) {
+  const view = $('#logView')
+  const st = state.log
+  const items = st.raw.filter(passFilter).slice(-1500)
+  view.innerHTML = items
+    .map((l) => {
+      if (!l.level) return `<div class="log-line">${esc(l.raw)}</div>`
+      return `<div class="log-line"><span class="dim">${esc(l.time)}</span> <span class="lv lv-${l.level}">${l.level}</span> <span style="color:#9fb0c8">${esc(l.tag)}</span>: ${esc(l.msg)}</div>`
+    })
+    .join('')
+  view.scrollTop = view.scrollHeight
+  $('#logStat').textContent = `${st.raw.length} 行 · 显示 ${items.length} 行${st.paused ? ' · 已暂停' : ''}`
+}
+
+function appendLog(text) {
+  const st = state.log
+  const lines = text.split(/\r?\n/).filter((x) => x.length)
+  let added = 0
+  for (const line of lines) {
+    st.raw.push(parseLogLine(line))
+    added++
+  }
+  if (st.raw.length > 8000) st.raw.splice(0, st.raw.length - 8000)
+  if (st.paused) {
+    $('#logStat').textContent = `${st.raw.length} 行 · 已暂停（暂停期间仍在接收）`
+    return
+  }
+  if (!added) return
+  const view = $('#logView')
+  const nearBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 80
+  const fresh = st.raw.slice(-added).filter(passFilter)
+  if (fresh.length) {
+    const html = fresh
+      .map((l) => {
+        if (!l.level) return `<div class="log-line">${esc(l.raw)}</div>`
+        return `<div class="log-line"><span class="dim">${esc(l.time)}</span> <span class="lv lv-${l.level}">${l.level}</span> <span style="color:#9fb0c8">${esc(l.tag)}</span>: ${esc(l.msg)}</div>`
+      })
+      .join('')
+    view.insertAdjacentHTML('beforeend', html)
+    while (view.childElementCount > 2000) view.removeChild(view.firstElementChild)
+  }
+  if (nearBottom) view.scrollTop = view.scrollHeight
+  $('#logStat').textContent = `${st.raw.length} 行 · ${st.running ? '抓取中' : '已停止'}`
+}
+
+async function startLogcat() {
+  const d = requireOnline()
+  if (!d) return
+  if (state.log.running) return
+  const pkg = $('#logPkg').value.trim()
+  let pid = ''
+  if (pkg) {
+    const pr = await api.logcat.pidOf(d.serial, pkg)
+    if (pr.ok && pr.data) {
+      pid = pr.data
+      toast('只抓 ' + pkg + ' (pid ' + pid + ')')
+    } else {
+      toast('该应用当前没在运行，改为抓全部日志', 'error')
+    }
+  }
+  state.log.serial = d.serial
+  state.log.running = true
+  state.log.pid = pid
+  state.log.raw = []
+  $('#logView').innerHTML = ''
+  const r = await api.logcat.start(d.serial, { pid })
+  if (!r.ok) {
+    state.log.running = false
+    return toast('启动失败：' + r.error, 'error')
+  }
+  $('#btnLogStart').disabled = true
+  $('#btnLogStop').disabled = false
+  $('#logStat').textContent = '抓取中…'
+}
+
+async function stopLogcat(silent) {
+  const serial = state.log.serial || state.current
+  if (serial) await api.logcat.stop(serial)
+  state.log.running = false
+  $('#btnLogStart').disabled = false
+  $('#btnLogStop').disabled = true
+  if (!silent) {
+    $('#logStat').textContent = `${state.log.raw.length} 行 · 已停止`
+  }
+}
+
+function exportLog() {
+  const st = state.log
+  if (!st.raw.length) return toast('还没有日志', 'error')
+  const content = st.raw.map((l) => l.raw).join('\r\n')
+  api.misc.saveText({ defaultName: `logcat_${Date.now()}.log`, content }).then((r) => {
+    if (r.ok && r.data && r.data.path) toast('已导出：' + r.data.path, 'success')
+    else if (r.ok && r.data && r.data.canceled) {
+      /* 用户取消 */
+    } else if (!r.ok) toast('导出失败：' + r.error, 'error')
+  })
+}
+
+// ------------------------------------------------------------ 终端
+
+const termHistory = []
+let termIdx = -1
+
+async function runTerm(cmd) {
+  const d = requireOnline()
+  if (!d) return
+  const out = $('#termOut')
+  out.insertAdjacentHTML('beforeend', `<div class="cmd">$ ${esc(cmd)}</div>`)
+  out.scrollTop = out.scrollHeight
+  const r = await api.term.exec(d.serial, cmd)
+  if (!r.ok) {
+    out.insertAdjacentHTML('beforeend', `<div class="err">${esc(r.error)}</div>`)
+  } else {
+    const text = r.data.out || '(无输出)'
+    out.insertAdjacentHTML('beforeend', `<div class="${r.data.ok ? 'ok' : 'err'}">${esc(text)}</div>`)
+  }
+  out.scrollTop = out.scrollHeight
+  if (cmd.trim()) {
+    termHistory.push(cmd)
+    termIdx = termHistory.length
+  }
+}
+
+// ------------------------------------------------------------ Tab
+
+// ============================================================ 投屏（截图流）
+// 说明：不自带 scrcpy，走「连续截图 + 输入注入」，零额外依赖；高帧率可选拉外部 scrcpy。
+const mirror = {
+  on: false,
+  timer: null,
+  busy: false,
+  fail: 0,
+  frames: 0,
+  fps: 0,
+  fpsAt: 0,
+  size: null,
+  serial: ''
+}
+
+function setMirrorStat(t) {
+  const el = $('#mvStat')
+  if (el) el.textContent = t
+}
+
+function mirrorLog(t) {
+  const el = $('#mvLog')
+  if (!el) return
+  const line = document.createElement('div')
+  line.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false }) + '  ' + t
+  el.appendChild(line)
+  while (el.childElementCount > 60) el.removeChild(el.firstChild)
+  el.scrollTop = el.scrollHeight
+}
+
+function applyMirrorScale() {
+  const img = $('#mirrorImg')
+  const stage = $('#mirrorStage')
+  if (!img || !stage) return
+  const mode = ($('#mvScale') || {}).value || 'fit'
+  if (mode === 'fit') {
+    img.style.width = '100%'
+    img.style.maxHeight = '100%'
+    img.style.objectFit = 'contain'
+    stage.style.alignItems = 'center'
+    stage.style.justifyContent = 'center'
+  } else {
+    img.style.maxHeight = 'none'
+    img.style.objectFit = 'fill'
+    img.style.width = mode + '%'
+    stage.style.alignItems = 'flex-start'
+    stage.style.justifyContent = 'flex-start'
+  }
+}
+
+async function mirrorStart() {
+  const d = requireOnline()
+  if (!d) return
+  if (mirror.on) return
+  mirror.on = true
+  mirror.fail = 0
+  mirror.frames = 0
+  mirror.fpsAt = performance.now()
+  mirror.serial = d.serial
+  $('#mvStart').disabled = true
+  $('#mvStop').disabled = false
+  applyMirrorScale()
+  try {
+    const s = await api.mirror.size(d.serial)
+    mirror.size = s.ok ? s.data : null
+  } catch {
+    mirror.size = null
+  }
+  mirrorLog(`开始投屏 ${d.model || d.serial}${mirror.size ? ` · ${mirror.size.w}×${mirror.size.h}` : ''}`)
+  setMirrorStat('连接中…')
+  mirrorTick()
+}
+
+function mirrorStop(reason) {
+  if (!mirror.on) return
+  mirror.on = false
+  if (mirror.timer) clearTimeout(mirror.timer)
+  mirror.timer = null
+  const b1 = $('#mvStart')
+  const b2 = $('#mvStop')
+  if (b1) b1.disabled = false
+  if (b2) b2.disabled = true
+  setMirrorStat('已停止' + (reason ? ' · ' + reason : ''))
+  if (reason) mirrorLog('停止：' + reason)
+}
+
+async function mirrorTick() {
+  if (!mirror.on) return
+  const serial = state.current
+  if (!serial || serial !== mirror.serial) return mirrorStop('设备已切换')
+  const t0 = performance.now()
+  if (!mirror.busy) {
+    mirror.busy = true
+    try {
+      const r = await api.mirror.frame(serial)
+      if (!r.ok) {
+        mirror.fail++
+        setMirrorStat('取帧失败：' + r.error)
+        if (mirror.fail >= 4) {
+          mirror.busy = false
+          return mirrorStop('连续取帧失败')
+        }
+      } else {
+        mirror.fail = 0
+        const img = $('#mirrorImg')
+        img.src = r.data.url
+        img.classList.remove('hidden')
+        $('#mirrorEmpty').classList.add('hidden')
+        mirror.frames++
+        const now = performance.now()
+        if (now - mirror.fpsAt >= 1000) {
+          mirror.fps = Math.round((mirror.frames * 1000) / (now - mirror.fpsAt))
+          mirror.frames = 0
+          mirror.fpsAt = now
+        }
+        setMirrorStat(
+          `${mirror.fps > 0 ? mirror.fps + ' 帧/秒 · ' : '取帧较慢 · '}单帧 ${r.data.ms}ms · ${Math.round(
+            r.data.bytes / 1024
+          )} KB`
+        )
+      }
+    } catch (e) {
+      mirror.fail++
+      setMirrorStat('取帧异常：' + (e.message || e))
+    }
+    mirror.busy = false
+  }
+  if (mirror.on) {
+    const gap = Number(($('#mvInterval') || {}).value) || 300
+    // 取帧本身就要几百毫秒，把这段时间从间隔里扣掉，链路慢时尽量贴近“连续取帧”
+    const used = performance.now() - t0
+    mirror.timer = setTimeout(mirrorTick, Math.max(0, gap - used))
+  }
+}
+
+/** 画面坐标 → 设备坐标 */
+function mirrorPoint(ev) {
+  const img = $('#mirrorImg')
+  const size = mirror.size || { w: 1080, h: 2400 }
+  const rect = img.getBoundingClientRect()
+  if (!rect.width || !rect.height) return null
+  const x = Math.max(0, Math.min(size.w, Math.round(((ev.clientX - rect.left) / rect.width) * size.w)))
+  const y = Math.max(0, Math.min(size.h, Math.round(((ev.clientY - rect.top) / rect.height) * size.h)))
+  return { x, y }
+}
+
+function bindMirror() {
+  $('#mvStart').addEventListener('click', mirrorStart)
+  $('#mvStop').addEventListener('click', () => mirrorStop('手动停止'))
+  $('#mvInterval').addEventListener('change', () => {
+    if (mirror.on) mirrorLog('帧间隔改为 ' + $('#mvInterval').value + 'ms')
+  })
+  $('#mvScale').addEventListener('change', applyMirrorScale)
+
+  $('#mvShot').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const r = await api.screen.capture(d.serial)
+    if (!r.ok) return toast('截图失败：' + r.error, 'error')
+    toast('已保存：' + r.data.path)
+    mirrorLog('截图保存 ' + r.data.path)
+  })
+
+  // 点击 / 拖动 / 滚轮 → 手机
+  const stage = $('#mirrorStage')
+  let downAt = null
+  stage.addEventListener('mousedown', (e) => {
+    if (!mirror.on || e.button !== 0) return
+    const p = mirrorPoint(e)
+    if (p) downAt = { ...p, t: Date.now(), moved: false }
+  })
+  stage.addEventListener('mousemove', (e) => {
+    if (downAt && Math.hypot(e.movementX, e.movementY) > 0) downAt.moved = true
+  })
+  stage.addEventListener('mouseup', async (e) => {
+    if (!mirror.on) return
+    const start = downAt
+    downAt = null
+    if (!start) return
+    const end = mirrorPoint(e)
+    if (!end) return
+    const dist = Math.hypot(end.x - start.x, end.y - start.y)
+    const dur = Date.now() - start.t
+    if (dist > 14 || dur > 600) {
+      await api.mirror.swipe(mirror.serial, { x1: start.x, y1: start.y, x2: end.x, y2: end.y, ms: Math.max(120, Math.min(1200, dur)) })
+    } else {
+      await api.mirror.tap(mirror.serial, end.x, end.y)
+    }
+  })
+  stage.addEventListener('wheel', async (e) => {
+    if (!mirror.on) return
+    e.preventDefault()
+    const size = mirror.size || { w: 1080, h: 2400 }
+    const cx = Math.round(size.w / 2)
+    const half = Math.round(size.h * 0.22)
+    const down = e.deltaY > 0
+    await api.mirror.swipe(mirror.serial, {
+      x1: cx,
+      y1: down ? Math.round(size.h * 0.68) : Math.round(size.h * 0.32),
+      x2: cx,
+      y2: down ? Math.round(size.h * 0.32) : Math.round(size.h * 0.68),
+      ms: 260
+    })
+  })
+
+  // 把 APK 拖到画面上 = 直接装
+  stage.addEventListener('dragover', (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    stage.classList.add('drop-target')
+  })
+  stage.addEventListener('dragleave', () => stage.classList.remove('drop-target'))
+  stage.addEventListener('drop', async (e) => {
+    if (!dropHasFiles(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    stage.classList.remove('drop-target')
+    document.body.classList.remove('file-drop-active')
+    $('#dropHint').classList.add('hidden')
+    if (!mirror.on) return toast('先开始投屏再拖 APK', 'error')
+    await installTo(mirror.serial, pathsFromFileList(e.dataTransfer.files))
+  })
+
+  // 虚拟按键
+  $$('.ms-keys .btn[data-key]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const d = requireOnline()
+      if (!d) return
+      const r = await api.mirror.key(d.serial, b.dataset.key)
+      if (!r.ok) toast('按键失败：' + r.error, 'error')
+      else mirrorLog('按键 ' + b.textContent)
+    })
+  )
+
+  // 文本输入
+  const send = async () => {
+    const d = requireOnline()
+    if (!d) return
+    const v = $('#mvText').value
+    if (!v) return
+    const r = await api.mirror.text(d.serial, v)
+    if (!r.ok) return toast('发送失败：' + r.error, 'error')
+    if (r.data.hadCjk) toast('中文没法用 shell input 打，已剔除非 ASCII 字符', 'error')
+    $('#mvText').value = ''
+    mirrorLog('输入 ' + v)
+  }
+  $('#mvSend').addEventListener('click', send)
+  $('#mvText').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') send()
+  })
+  $('#mvCopyPath').addEventListener('click', () => $('#mvShot').click())
+
+  // 电脑剪贴板 → 手机（只支持 ASCII，中文会被剔掉）
+  $('#mvPaste').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    let text = ''
+    try {
+      text = await navigator.clipboard.readText()
+    } catch {
+      return toast('读不到剪贴板（先在窗口里点一下再试）', 'error')
+    }
+    if (!text) return toast('剪贴板是空的', 'error')
+    const r = await api.mirror.text(d.serial, text)
+    if (!r.ok) return toast('粘贴失败：' + r.error, 'error')
+    if (r.data.hadCjk) toast('已发送 ASCII 部分（中文需要手机输入法）')
+    else toast('已粘贴到手机')
+    mirrorLog('粘贴 ' + text.slice(0, 40))
+  })
+
+  // scrcpy（可选）
+  const refreshScrcpy = async () => {
+    const r = await api.mirror.scrcpyInfo()
+    const ok = r.ok && r.data.exists
+    const b = $('#mvScrcpy')
+    b.disabled = !ok
+    b.title = ok ? '用 ' + r.data.path + ' 投屏（高帧率）' : '本机没有 scrcpy.exe，点右边「指定 scrcpy」'
+  }
+  refreshScrcpy()
+  $('#mvScrcpyPick').addEventListener('click', async () => {
+    const r = await api.mirror.scrcpyPick()
+    if (!r.ok) return toast('选择失败：' + r.error, 'error')
+    if (r.data.canceled) return
+    toast('已记住 scrcpy：' + r.data.path)
+    refreshScrcpy()
+  })
+  $('#mvScrcpy').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const r = await api.mirror.scrcpyLaunch(d.serial, {
+      maxSize: 1024,
+      maxFps: 30,
+      bitRate: 8000000,
+      noAudio: true
+    })
+    if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
+    toast('scrcpy 窗口已拉起（pid ' + r.data.pid + '）')
+  })
+}
+
+function mirrorOnShow() {
+  applyMirrorScale()
+  if (!mirror.on && state.current) setMirrorStat('未开始')
+}
+
+// ============================================================ P2 工具（录屏 / 压测 / UI / 存储 / 电池 / 开关 / 报告）
+const tools = {
+  recTimer: null,
+  monkeyBusy: false,
+  uiXml: '',
+  uiNodes: []
+}
+
+function tt(id, text, cls) {
+  const el = $(id)
+  if (!el) return
+  el.className = 'dim' + (cls ? ' ' + cls : '')
+  el.textContent = text
+}
+
+function bindTools() {
+  // ---------------- 录屏
+  $('#recStart').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const opts = {
+      timeLimit: Number($('#recTime').value),
+      bitrate: Number($('#recBitrate').value),
+      size: $('#recSize').value || ''
+    }
+    const r = await api.rec.start(d.serial, opts)
+    if (!r.ok) return toast('开始录屏失败：' + r.error, 'error')
+    $('#recStart').disabled = true
+    $('#recStop').disabled = false
+    $('#recOut').innerHTML = `<div class="dim">录制中：${esc(r.data.remote)} · 上限 ${r.data.timeLimit}s</div>`
+    tt('#recStat', '录制中 0s')
+    if (tools.recTimer) clearInterval(tools.recTimer)
+    tools.recTimer = setInterval(async () => {
+      const s = await api.rec.status(d.serial)
+      if (s.ok && s.data.running) tt('#recStat', `录制中 ${s.data.secs}s / ${s.data.timeLimit}s`)
+    }, 1000)
+  })
+
+  $('#recStop').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    $('#recStop').disabled = true
+    tt('#recStat', '收尾中…')
+    if (tools.recTimer) clearInterval(tools.recTimer)
+    const btn = $('#recStop')
+    setBusy(btn, true, '保存中')
+    const r = await api.rec.stop(d.serial)
+    setBusy(btn, false, '停止并保存')
+    $('#recStart').disabled = false
+    if (!r.ok) {
+      tt('#recStat', '失败')
+      return toast('保存录屏失败：' + r.error, 'error')
+    }
+    tt('#recStat', '已保存')
+    $('#recOut').innerHTML = `<div class="perf-out-box"><div class="perf-out-title">录屏完成 · ${r.data.secs}s · ${fmtSize(
+      r.data.size
+    )}</div><div class="mono dim" style="font-size:11px;word-break:break-all">${esc(r.data.local)}</div>
+      <div class="tool-row" style="margin-top:8px"><button class="btn ghost sm" id="recOpen">打开目录</button>
+      <button class="btn ghost sm" id="recPlay">播放</button></div></div>`
+    $('#recOpen').addEventListener('click', () => api.misc.openPath(r.data.dir))
+    $('#recPlay').addEventListener('click', () => api.misc.openPath(r.data.local))
+  })
+
+  // ---------------- Monkey
+  $('#mkRun').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    if (tools.monkeyBusy) return toast('已经在压测了', 'error')
+    tools.monkeyBusy = true
+    $('#mkRun').disabled = true
+    tt('#mkStat', '压测中…')
+    $('#mkOut').innerHTML = '<div class="dim">事件在跑，等它结束（或点停止）…</div>'
+    const opts = {
+      pkg: $('#mkPkg').value.trim(),
+      events: Number($('#mkEvents').value) || 500,
+      throttle: Number($('#mkThrottle').value) || 200,
+      seed: Number($('#mkSeed').value) || 0
+    }
+    const r = await api.monkey.run(d.serial, opts)
+    tools.monkeyBusy = false
+    $('#mkRun').disabled = false
+    if (!r.ok) {
+      tt('#mkStat', '失败')
+      return toast('压测失败：' + r.error, 'error')
+    }
+    const m = r.data
+    tt('#mkStat', m.finished ? '正常结束' : '异常结束')
+    const crashHtml = m.crashes.length
+      ? m.crashes
+          .map((c) => `<div class="mono" style="font-size:11px;color:#ff9a9a">${esc(c.type)} · ${esc(c.target)}</div>`)
+          .join('')
+      : '<div class="dim" style="font-size:11px">无崩溃 / ANR 记录</div>'
+    $('#mkOut').innerHTML = `<div class="perf-out-box">
+      <div class="perf-out-grid">
+        <div><b>${esc(m.injected || '—')}</b><span>注入事件</span></div>
+        <div><b class="${m.crashes.length ? 'red' : 'green'}">${m.crashes.length}</b><span>崩溃 / ANR</span></div>
+        <div><b>${esc(m.dropped || '0')}</b><span>丢弃事件</span></div>
+      </div>
+      <div class="dim" style="font-size:11px;margin:6px 0">seed ${m.seed} · ${m.events} 事件 · 间隔 ${m.throttle}ms${
+        m.anr ? ' · 出现 ANR' : ''
+      }</div>
+      ${crashHtml}
+      <div class="mono dim" style="font-size:11px;margin-top:6px;word-break:break-all">日志：${esc(m.logPath || '')}</div>
+      <div class="tool-row" style="margin-top:8px"><button class="btn ghost sm" id="mkOpen">打开日志目录</button>
+      <button class="btn ghost sm" id="mkReuseSeed">用这个 seed 再跑</button></div></div>`
+    $('#mkOpen').addEventListener('click', () => api.misc.openPath(m.dir))
+    $('#mkReuseSeed').addEventListener('click', () => {
+      $('#mkSeed').value = String(m.seed)
+      toast('已填入 seed ' + m.seed)
+    })
+  })
+
+  $('#mkStop').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const r = await api.monkey.stop(d.serial)
+    if (!r.ok) return toast('停止失败：' + r.error, 'error')
+    toast('已向设备发停止信号')
+  })
+
+  // ---------------- UI 层级
+  $('#uiDump').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const btn = $('#uiDump')
+    setBusy(btn, true, '抓取中')
+    const r = await api.ui.dump(d.serial)
+    setBusy(btn, false, '抓取当前界面')
+    if (!r.ok) {
+      tt('#uiStat', '失败')
+      return toast('抓取失败：' + r.error, 'error')
+    }
+    tools.uiXml = r.data.xml
+    tools.uiNodes = r.data.nodes
+    tt('#uiStat', `${r.data.total} 个节点`)
+    renderUiList()
+  })
+
+  $('#uiCopy').addEventListener('click', () => {
+    if (!tools.uiXml) return toast('先抓一次', 'error')
+    copyText(tools.uiXml)
+  })
+
+  // ---------------- 存储 Top
+  $('#stScan').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const btn = $('#stScan')
+    setBusy(btn, true, '扫描中')
+    const r = await api.store.top(d.serial, $('#stDir').value.trim() || '/sdcard', 15)
+    setBusy(btn, false, '扫描')
+    if (!r.ok) return toast('扫描失败：' + r.error, 'error')
+    const rows = r.data.rows || []
+    const max = Math.max(1, ...rows.map((x) => x.mb))
+    const t = r.data.total
+    $('#stOut').innerHTML = `${
+      t
+        ? `<div class="dim" style="font-size:11px;margin-bottom:6px">${esc(r.data.dir)} · 已用 ${t.usedMb} MB / ${t.sizeMb} MB（${t.pct}%），剩余 ${t.freeMb} MB</div>`
+        : ''
+    }${rows
+      .map(
+        (x) => `<div class="bar-row"><span class="bar-name" title="${esc(x.path)}">${esc(x.name)}</span>
+        <span class="bar-track"><i style="width:${Math.max(2, Math.round((x.mb / max) * 100))}%"></i></span>
+        <span class="bar-val">${x.mb >= 1024 ? (x.mb / 1024).toFixed(1) + ' GB' : x.mb + ' MB'}</span></div>`
+      )
+      .join('') || '<div class="dim">这个目录下没有可统计的子项</div>'}`
+  })
+
+  // ---------------- 电池
+  const loadBatt = async () => {
+    const d = requireOnline()
+    if (!d) return
+    const r = await api.batt.detail(d.serial)
+    if (!r.ok) return toast('读取电池失败：' + r.error, 'error')
+    const b = r.data
+    const chargeMa = b.currentNowMa
+    $('#btOut').innerHTML = [
+      ['电量', b.level + '%'],
+      ['状态', { 2: '充电中', 3: '放电中', 4: '未充电', 5: '已充满' }[b.status] || b.status],
+      ['健康度', b.health || '—'],
+      ['温度', b.temperatureC ? b.temperatureC.toFixed(1) + ' °C' : '—'],
+      ['电压', b.voltageMv ? (b.voltageMv / 1000).toFixed(2) + ' V' : '—'],
+      ['电流', chargeMa ? chargeMa + ' mA（' + (chargeMa < 0 ? '放电' : '充电') + '）' : '—'],
+      ['电量计', b.chargeCounterUah ? Math.round(b.chargeCounterUah / 1000) + ' mAh' : '—'],
+      ['循环次数', b.cycleCount || '未上报'],
+      ['电池技术', b.technology || '—']
+    ]
+      .map(([k, v]) => `<b>${k}</b><span>${esc(v)}</span>`)
+      .join('')
+    tt('#btStat', new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+  }
+  $('#btReload').addEventListener('click', loadBatt)
+  tools.loadBatt = loadBatt
+
+  // ---------------- 快捷开关
+  const loadToggles = async () => {
+    const d = requireOnline()
+    if (!d) return
+    const r = await api.toggles.get(d.serial)
+    if (!r.ok) return toast('读取开关失败：' + r.error, 'error')
+    const grid = $('#tgGrid')
+    grid.innerHTML = Object.keys(r.data)
+      .map((k) => {
+        const it = r.data[k]
+        return `<button class="tg ${it.on ? 'on' : ''}" data-k="${esc(k)}"><i></i>${esc(it.label)}</button>`
+      })
+      .join('')
+    $$('#tgGrid .tg').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const on = !b.classList.contains('on')
+        const rr = await api.toggles.set(d.serial, b.dataset.k, on)
+        if (!rr.ok) return toast('切换失败：' + rr.error, 'error')
+        b.classList.toggle('on', on)
+        toast((on ? '已打开 ' : '已关闭 ') + b.textContent.trim())
+      })
+    )
+  }
+  tools.loadToggles = loadToggles
+  $('#tgTimeoutSet').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const r = await api.screen.offTimeout(d.serial, Number($('#tgTimeout').value))
+    if (!r.ok) return toast('设置失败：' + r.error, 'error')
+    toast('屏幕超时改为 ' + Math.round(r.data.ms / 1000) + ' 秒')
+  })
+
+  // ---------------- 报告导出
+  $('#rpHtml').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const btn = $('#rpHtml')
+    setBusy(btn, true, '生成中')
+    const r = await api.report.html(d.serial)
+    setBusy(btn, false, '生成 HTML 报告')
+    if (!r.ok) return toast('生成失败：' + r.error, 'error')
+    $('#rpOut').innerHTML = `<div class="dim" style="font-size:11px;word-break:break-all">${esc(
+      r.data.path
+    )}</div><div class="tool-row" style="margin-top:8px"><button class="btn ghost sm" id="rpOpen">打开报告</button>
+      <button class="btn ghost sm" id="rpDir">打开目录</button></div>`
+    $('#rpOpen').addEventListener('click', () => api.misc.openPath(r.data.path))
+    $('#rpDir').addEventListener('click', () => api.misc.openPath(r.data.dir))
+    toast('报告已生成')
+  })
+
+  $('#rpCsv').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const btn = $('#rpCsv')
+    setBusy(btn, true, '导出中')
+    const r = await api.report.csv(d.serial)
+    setBusy(btn, false, '导出应用清单 CSV')
+    if (!r.ok) return toast('导出失败：' + r.error, 'error')
+    $('#rpOut').innerHTML = `<div class="dim" style="font-size:11px;word-break:break-all">${esc(
+      r.data.path
+    )}（${r.data.count} 行）</div><div class="tool-row" style="margin-top:8px"><button class="btn ghost sm" id="rpCsvOpen">打开 CSV</button></div>`
+    $('#rpCsvOpen').addEventListener('click', () => api.misc.openPath(r.data.path))
+  })
+}
+
+function renderUiList() {
+  const box = $('#uiList')
+  const nodes = tools.uiNodes || []
+  if (!nodes.length) {
+    box.innerHTML = '<div class="empty-mini">没有节点</div>'
+    return
+  }
+  box.innerHTML = nodes
+    .map((n, i) => {
+      const label = n.text || n.desc || n.id || n.cls || '(无文本)'
+      const tag = n.class === '' ? '' : n.cls
+      return `<div class="ui-node${n.clickable ? ' clickable' : ''}" data-i="${i}" style="padding-left:${
+        6 + n.depth * 12
+      }px" title="${esc(n.bounds + ' · ' + n.pkg)}">
+        <span class="ui-cls">${esc(tag)}</span>
+        <span class="ui-text">${esc(label)}</span>
+        <span class="ui-xy">${n.x},${n.y}</span></div>`
+    })
+    .join('')
+  $$('#uiList .ui-node').forEach((el) =>
+    el.addEventListener('click', () => {
+      const n = nodes[Number(el.dataset.i)]
+      if (!n || !n.x) return
+      $('#uiCmd').textContent = `input tap ${n.x} ${n.y}`
+      $$('#uiList .ui-node').forEach((x) => x.classList.remove('active'))
+      el.classList.add('active')
+      api.mirror.tap(state.current, n.x, n.y).then((r) => {
+        if (!r.ok) toast('点击失败：' + r.error, 'error')
+        else toast(`已点击 ${n.x},${n.y}`)
+      })
+    })
+  )
+}
+
+function toolsOnShow() {
+  if (state.current) {
+    const d = currentDevice()
+    if (d && d.state === 'device') {
+      tools.loadBatt()
+      tools.loadToggles()
+    }
+  }
+}
+
+/** 文件预览：图片 / 文本 / APK 元信息 */
+async function previewRemote(ent) {
+  const d = requireOnline()
+  if (!d) return
+  if (!ent) return
+  openUtil('预览 · ' + ent.name, '<div class="dim">读取中…</div>')
+  const r = await api.preview.file(d.serial, ent.path)
+  if (!r.ok) {
+    return openUtil('预览 · ' + ent.name, `<div class="fs-err">${esc(r.error)}</div>`)
+  }
+  const p = r.data
+  if (p.kind === 'image') {
+    openUtil(
+      '预览 · ' + p.name,
+      `<div class="pv-imgwrap"><img class="pv-img" src="${p.dataUrl}" alt="" /></div>
+       <div class="dim" style="font-size:11px;margin-top:8px">${fmtSize(p.size)} · ${esc(p.mime)}</div>`
+    )
+  } else if (p.kind === 'text') {
+    openUtil(
+      '预览 · ' + p.name,
+      `<pre class="pv-text">${esc(p.text)}</pre>
+       <div class="dim" style="font-size:11px;margin-top:6px">${fmtSize(p.size)}${
+         p.truncated ? ' · 只显示前 60KB' : ''
+       }</div>`
+    )
+  } else if (p.kind === 'apk') {
+    openUtil(
+      '预览 · ' + p.name,
+      `<pre class="pv-text">${esc(p.badging || '没有可显示的元信息')}</pre>
+       <div class="dim" style="font-size:11px;margin-top:6px">${fmtSize(p.size)}</div>`
+    )
+  } else if (p.kind === 'toolarge') {
+    openUtil('预览 · ' + p.name, `<div class="dim">图片太大（${fmtSize(p.size)}），先下载再看</div>`)
+  } else {
+    openUtil('预览 · ' + p.name, `<div class="dim">二进制文件（${fmtSize(p.size)}），不支持预览，下载后用本机程序打开</div>`)
+  }
+}
+
+function switchTab(name) {
+  $$('#tabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name))
+  $$('.pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name))
+  api.settings.set('lastTab', name)
+  if (name === 'apps') loadApps(false)
+  if (name === 'files') {
+    if (!state.fs.serial || state.fs.serial !== state.current) fsLoad('/sdcard')
+    else renderFs()
+    if (!state.lf.path) {
+      api.lf.home().then((r) => {
+        if (r.ok) lfLoad(r.data.downloads || r.data.home)
+      })
+    } else if (!state.lf.entries.length) {
+      lfLoad(state.lf.path)
+    } else {
+      renderLf()
+    }
+  }
+  if (name === 'perf') {
+    renderPerf()
+    if (state.current && !state.perf.running) perfStart()
+    if (state.current && !state.perf.procsLoaded) {
+      state.perf.procsLoaded = true
+      loadProcs()
+    }
+  } else if (state.perf.running) {
+    perfStop()
+  }
+  if (name === 'logcat') {
+    const view = $('#logView')
+    if (!view.childElementCount && state.log.raw.length) renderLog(true)
+  }
+  if (name === 'mirror') mirrorOnShow()
+  else if (mirror.on) mirrorStop('切到别的页面了')
+  if (name === 'tools') toolsOnShow()
+}
+
+// ------------------------------------------------------------ 事件绑定
+
+function bindUI() {
+  $('#btnConnect').addEventListener('click', doConnect)
+  $('#wHost').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') doConnect()
+  })
+  $('#wPort').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') doConnect()
+  })
+  $('#btnScan').addEventListener('click', doScan)
+  $('#btnPairOpen').addEventListener('click', () => {
+    $('#pairBox').classList.toggle('hidden')
+    if (!$('#pPort').value) $('#pPort').focus()
+  })
+  $('#btnPair').addEventListener('click', doPair)
+  $('#pCode').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') doPair()
+  })
+  $('#autoReconnect').addEventListener('change', (e) => {
+    for (const w of state.saved) api.wireless.touch(w.id, { autoReconnect: e.target.checked })
+    toast(e.target.checked ? '启动时将自动重连已保存设备' : '已关闭启动自动重连')
+  })
+
+  $('#btnRestartAdb').addEventListener('click', async () => {
+    const btn = $('#btnRestartAdb')
+    btn.disabled = true
+    toast('正在重启 adb 服务…')
+    const r = await api.adb.restart()
+    btn.disabled = false
+    if (r.ok) {
+      renderAdb(r.data)
+      toast('adb 服务已重启', 'success')
+      const list = await api.devices.list()
+      if (list.ok) onDevices(list.data)
+    } else {
+      toast('重启失败：' + r.error, 'error')
+    }
+  })
+
+  $('#btnPickAdb').addEventListener('click', async () => {
+    const r = await api.adb.pickPath()
+    if (!r.ok) return toast('设置失败：' + r.error, 'error')
+    if (r.data.canceled) return
+    renderAdb(r.data.version)
+    toast('adb 已切换：' + r.data.path, 'success')
+  })
+
+  $$('#tabs .tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)))
+
+  // 概览快捷操作
+  $$('.quick-actions .btn').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const act = b.dataset.act
+      if (act === 'reload') return loadInfo()
+      if (act === 'openapps') return switchTab('apps')
+      if (act === 'screenshot') {
+        switchTab('screen')
+        return doScreenshot()
+      }
+      if (act === 'reboot') {
+        const d = requireOnline()
+        if (!d) return
+        if (!confirm('确定重启这台手机？')) return
+        await api.devices.reboot(d.serial, '')
+        toast('重启命令已下发')
+        return
+      }
+      if (act === 'reboot-recovery') {
+        const d = requireOnline()
+        if (!d) return
+        if (!confirm('确定重启到 Recovery？')) return
+        await api.devices.reboot(d.serial, 'recovery')
+        toast('已下发重启到 Recovery')
+        return
+      }
+      if (act === 'tcpip') {
+        const d = requireOnline()
+        if (!d) return
+        if (d.wireless) return toast('这台已经是无线连接了')
+        setBusy(b, true, '处理中')
+        const r = await api.wireless.enableTcpip(d.serial, 5555)
+        setBusy(b, false, '转无线调试')
+        if (!r.ok) return toast('失败：' + r.error, 'error')
+        if (!r.data.ip) return toast('已切到 5555 端口，但没读到手机 IP（确认手机连了 Wi-Fi）', 'error')
+        toast('请在其它设备用 ' + r.data.target + ' 连接', 'success')
+        $('#wHost').value = r.data.ip
+        $('#wPort').value = '5555'
+      }
+    })
+  })
+
+  // 设备列表区域右键菜单：刷新 / 重启服务 / 诊断 / 复制序列号 / 转无线
+  bindDeviceCardMenu()
+
+  // 应用页
+  $('#appSearch').addEventListener('input', (e) => {
+    state.appQuery = e.target.value
+    renderApps()
+  })
+  $$('#appFilter button').forEach((b) =>
+    b.addEventListener('click', () => {
+      $$('#appFilter button').forEach((x) => x.classList.remove('active'))
+      b.classList.add('active')
+      state.appFilter = b.dataset.f
+      renderApps()
+    })
+  )
+  $('#btnReloadApps').addEventListener('click', () => loadApps(true))
+  $('#btnNames').addEventListener('click', () => fillNames())
+  $('#btnBatch').addEventListener('click', () => toggleBatch())
+  $('#batchCancel').addEventListener('click', () => toggleBatch(false))
+  $('#batchAll').addEventListener('click', () => batchPickAll(false))
+  $('#batchInv').addEventListener('click', () => batchPickAll(true))
+  $('#batchExport').addEventListener('click', () => batchRun('export'))
+  $('#batchUninstall').addEventListener('click', () => batchRun('uninstall'))
+  $('#batchDisable').addEventListener('click', () => batchRun('disable'))
+  $('#batchEnable').addEventListener('click', () => batchRun('enable'))
+  $('#btnInstall').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const btn = $('#btnInstall')
+    setBusy(btn, true, '安装中')
+    const r = await api.apps.pickAndInstall(d.serial)
+    setBusy(btn, false, '安装 APK')
+    if (!r.ok) return toast('安装失败：' + r.error, 'error')
+    if (r.data.canceled) return
+    const res = r.data.results || []
+    const okCount = res.filter((x) => x.ok).length
+    toast(
+      `安装结果：成功 ${okCount} / ${res.length}\n` + res.map((x) => `${x.ok ? '✔' : '✘'} ${x.file}`).join('\n'),
+      okCount === res.length ? 'success' : 'error'
+    )
+    loadApps(true)
+  })
+
+  // 截图（按钮、滚轮缩放、拖动平移都在 bindShotViewer 里）
+  bindShotViewer()
+
+  // Logcat
+  $('#btnLogStart').addEventListener('click', startLogcat)
+  $('#btnLogStop').addEventListener('click', () => stopLogcat())
+  $('#btnLogClear').addEventListener('click', async () => {
+    state.log.raw = []
+    $('#logView').innerHTML = ''
+    if (state.current) await api.logcat.clear(state.current)
+    $('#logStat').textContent = '已清空'
+  })
+  $('#btnLogExport').addEventListener('click', exportLog)
+  $('#logPause').addEventListener('change', (e) => {
+    state.log.paused = e.target.checked
+    if (!state.log.paused) renderLog(true)
+    else $('#logStat').textContent = `${state.log.raw.length} 行 · 已暂停`
+  })
+  $('#logLevel').addEventListener('change', (e) => {
+    state.log.level = e.target.value
+    renderLog(true)
+  })
+  $('#logTag').addEventListener('input', (e) => {
+    state.log.tag = e.target.value.trim()
+    renderLog(true)
+  })
+  $('#logKey').addEventListener('input', (e) => {
+    state.log.keyword = e.target.value.trim()
+    renderLog(true)
+  })
+
+  // 终端
+  const runFromInput = () => {
+    const v = $('#termInput').value
+    if (!v.trim()) return
+    $('#termInput').value = ''
+    runTerm(v)
+  }
+  $('#btnTermRun').addEventListener('click', runFromInput)
+  $('#termInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      runFromInput()
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      if (termIdx > 0) {
+        termIdx--
+        $('#termInput').value = termHistory[termIdx] || ''
+      }
+      e.preventDefault()
+    }
+    if (e.key === 'ArrowDown') {
+      if (termIdx < termHistory.length - 1) {
+        termIdx++
+        $('#termInput').value = termHistory[termIdx] || ''
+      } else {
+        termIdx = termHistory.length
+        $('#termInput').value = ''
+      }
+      e.preventDefault()
+    }
+  })
+  $$('.btn.chip[data-cmd]').forEach((b) =>
+    b.addEventListener('click', () => {
+      $('#termInput').value = b.dataset.cmd
+      runFromInput()
+    })
+  )
+
+  // 主进程通知
+  api.misc.onNotify((n) => toast(n.text, n.type === 'error' ? 'error' : 'success'))
+  api.wireless.onRetry((p) => {
+    if (!p || !p.addr) return
+    if (p.attempt) state.retry[p.addr] = { attempt: p.attempt }
+    else delete state.retry[p.addr]
+    renderSaved()
+  })
+
+  // 拖拽 APK 安装 + 应用详情抽屉
+  bindFileDrop()
+  bindFs()
+  bindPerf()
+  $('#drawerClose').addEventListener('click', closeDrawer)
+  $('#drawerMask').addEventListener('click', closeDrawer)
+  $('#utilClose').addEventListener('click', closeUtil)
+  $('#utilMask').addEventListener('click', closeUtil)
+  $('#btnSettings').addEventListener('click', openSettings)
+  $('#btnDiag').addEventListener('click', openDiag)
+  $('#btnCmdLog').addEventListener('click', openCmdLog)
+  $('#btnHelp').addEventListener('click', openHelp)
+  $('#btnHistory').addEventListener('click', openHistory)
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      hideMenu()
+      if (drawerPkg) closeDrawer()
+      if (utilOpen()) closeUtil()
+      return
+    }
+    const ctrl = e.ctrlKey || e.metaKey
+    if (e.key === 'F1') {
+      e.preventDefault()
+      openHelp()
+      return
+    }
+    if (e.key === 'F5') {
+      e.preventDefault()
+      refreshCurrent()
+      return
+    }
+    if (!ctrl) return
+    if (e.key === 'k' || e.key === 'K') {
+      e.preventDefault()
+      openCmdLog()
+      return
+    }
+    if (e.key === 'd' || e.key === 'D') {
+      e.preventDefault()
+      openDiag()
+      return
+    }
+    if (e.key === ',') {
+      e.preventDefault()
+      openSettings()
+      return
+    }
+    if (e.shiftKey && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault()
+      switchTab('screen')
+      doScreenshot()
+      return
+    }
+    if (/^[1-9]$/.test(e.key)) {
+      const tabs = ['overview', 'apps', 'files', 'mirror', 'perf', 'screen', 'logcat', 'term', 'tools']
+      const name = tabs[Number(e.key) - 1]
+      if (name) {
+        e.preventDefault()
+        switchTab(name)
+      }
+    }
+  })
+
+  // 日志流
+  api.logcat.onData((p) => {
+    if (p.serial !== state.current) return
+    appendLog(p.text)
+  })
+  api.logcat.onExit((p) => {
+    if (p.serial !== state.log.serial) return
+    state.log.running = false
+    $('#btnLogStart').disabled = false
+    $('#btnLogStop').disabled = true
+    $('#logStat').textContent = `${state.log.raw.length} 行 · 进程已退出${p.code ? ' (code ' + p.code + ')' : ''}`
+  })
+
+  // 设备变化
+  api.devices.onChanged(onDevices)
+
+  bindMirror()
+  bindTools()
+}
+
+// ------------------------------------------------------------ 启动
+
+function refreshCurrent() {
+  const active = (document.querySelector('.pane.active') || {}).id || ''
+  if (active === 'pane-apps') return loadApps(true)
+  if (active === 'pane-files') return fsLoad(state.fs.path)
+  if (active === 'pane-perf') {
+    loadProcs()
+    loadCrashes()
+    return
+  }
+  if (active === 'pane-overview') return loadInfo()
+  if (active === 'pane-screen') return toast('截图页没有可刷新的数据，按 Ctrl+Shift+S 直接截屏')
+  toast('已刷新')
+}
+
+async function boot() {
+  bindUI()
+  initWifiCard()
+  if (api.apps.onNameProgress) {
+    api.apps.onNameProgress((p) => {
+      const f = state.nameFill
+      if (!f.on || p.pkg !== f.cur) return
+      f.detail = p.detail ? `${p.phase || ''} ${p.pct != null ? p.pct + '%' : ''} ${p.detail}`.trim() : p.phase || ''
+      setAppTick()
+    })
+  }
+  await loadNameCache()
+  const r = await api.init()
+  if (!r.ok) {
+    toast('初始化失败：' + r.error, 'error')
+    return
+  }
+  state.saved = r.data.wireless || []
+  state.settings = r.data.settings || {}
+  state.configFile = r.data.configFile || ''
+
+  // 应用设置
+  const s = state.settings
+  $('#autoReconnect').checked = s.autoReconnect !== false
+  state.appFilter = s.defaultAppFilter || 'third'
+  $$('#appFilter button').forEach((b) => b.classList.toggle('active', b.dataset.f === state.appFilter))
+  state.perf.interval = Number(s.perfInterval) || 2000
+  $('#perfInterval').value = String(state.perf.interval)
+
+  renderAdb(r.data.version)
+  renderSaved()
+  startLatencyPoll()
+  const list = await api.devices.list()
+  if (list.ok) onDevices(list.data)
+  if (s.lastTab && s.lastTab !== 'overview') setTimeout(() => switchTab(s.lastTab), 300)
+}
+
+boot()

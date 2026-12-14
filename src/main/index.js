@@ -1,0 +1,842 @@
+'use strict'
+
+const path = require('path')
+const fs = require('fs')
+const { app, BrowserWindow, Menu, shell } = require('electron')
+const adb = require('./adb')
+const store = require('./store')
+const ipc = require('./ipc')
+const appmeta = require('./appmeta')
+
+let win = null
+let pollTimer = null
+let lastSig = ''
+
+// 单实例：重复启动就聚焦已有窗口
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
+  })
+}
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.chris.adbmanager')
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 1080,
+    minHeight: 660,
+    backgroundColor: '#0d1017',
+    title: 'ADB 手机管家',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
+
+  win.once('ready-to-show', () => win.show())
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  // 渲染进程日志/异常转发到主进程 stdout，便于排查
+  win.webContents.on('console-message', (...args) => {
+    if (args.length === 1 && args[0] && typeof args[0] === 'object') {
+      const e = args[0]
+      console.log(`[renderer:${e.level}] ${e.message} (${e.sourceId || ''}:${e.lineNumber || 0})`)
+    } else {
+      const [, level, message, line, sourceId] = args
+      console.log(`[renderer:${level}] ${message} (${sourceId || ''}:${line || 0})`)
+    }
+  })
+
+  win.webContents.on('did-fail-load', (_e, code, desc) => {
+    console.log('[did-fail-load]', code, desc)
+  })
+
+  win.on('closed', () => {
+    win = null
+  })
+}
+
+// ------------------------------------------------------------ 设备轮询
+async function pollDevices(force = false) {
+  try {
+    const { devices } = await adb.listDevices()
+    const sig = devices.map((d) => `${d.serial}|${d.state}|${d.model}`).join(';')
+    if (force || sig !== lastSig) {
+      lastSig = sig
+      if (win && !win.isDestroyed()) win.webContents.send('devices:changed', devices)
+    }
+    maintainReconnect(devices)
+  } catch {
+    /* adb 未就绪时静默失败，下一轮再试 */
+  }
+}
+
+// ------------------------------------------------------------ 断线自动重连（退避）
+// 1s → 2s → 5s → 10s → 20s → 30s（封顶），连上就停
+
+const RETRY_DELAYS = [1000, 2000, 5000, 10000, 20000, 30000]
+const retryState = new Map() // addr -> { attempt, timer, busy }
+
+function notify(text, type = 'success') {
+  if (win && !win.isDestroyed()) win.webContents.send('notify', { text, type })
+}
+
+function sendRetry(addr, attempt) {
+  if (win && !win.isDestroyed()) win.webContents.send('retry:state', { addr, attempt })
+}
+
+function addrOf(w) {
+  return `${w.host}:${w.port}`
+}
+
+function onlineOf(devices, addr) {
+  return (devices || []).find((d) => (d.addr === addr || d.serial === addr) && d.state === 'device')
+}
+
+function maintainReconnect(devices) {
+  const wantReconnect = store.get().settings.autoReconnect !== false
+  for (const w of store.listWireless()) {
+    const addr = addrOf(w)
+    // 注意：必须把新建的状态写回 map，否则每轮轮询都会新建一个状态对象，
+    // 旧的 timer 又还在跑，退避次数永远归零，会退化成无限快速重连
+    const st = retryState.get(addr) || { attempt: 0, timer: null, busy: false }
+    retryState.set(addr, st)
+    if (onlineOf(devices, addr)) {
+      if (st.timer) {
+        clearTimeout(st.timer)
+        st.timer = null
+      }
+      if (st.attempt) {
+        st.attempt = 0
+        sendRetry(addr, 0)
+      }
+      continue
+    }
+    if (!wantReconnect || !w.autoReconnect || st.busy || st.timer) continue
+    scheduleRetry(w, st)
+  }
+}
+
+function scheduleRetry(w, st) {
+  const addr = addrOf(w)
+  const wait = RETRY_DELAYS[Math.min(Math.max(st.attempt, 0), RETRY_DELAYS.length - 1)]
+  st.timer = setTimeout(async () => {
+    st.timer = null
+    st.busy = true
+    st.attempt++
+    retryState.set(addr, st)
+    sendRetry(addr, st.attempt)
+    let r
+    try {
+      r = await adb.connect(w.host, w.port)
+    } catch (e) {
+      r = { success: false, reason: e.message || '连接异常' }
+    }
+    st.busy = false
+    // 只记第一次失败和成功，避免每轮重试都把连接历史刷满
+    if (r.success || st.attempt === 1) {
+      store.addHistory({ host: w.host, port: w.port, target: addr, success: r.success, reason: r.reason, label: w.label })
+    }
+    if (r.success) {
+      st.attempt = 0
+      sendRetry(addr, 0)
+      notify(`已自动重连 ${w.label || addr}`, 'success')
+      pollDevices(true)
+    } else {
+      retryState.set(addr, st)
+      scheduleRetry(w, st)
+    }
+  }, wait)
+  retryState.set(addr, st)
+}
+
+// 启动时的一次性重连（不等 1s 退避，直接试一遍）
+async function autoReconnect() {
+  const list = store.listWireless().filter((w) => w.autoReconnect)
+  for (const w of list) {
+    try {
+      const r = await adb.connect(w.host, w.port)
+      store.addHistory({ host: w.host, port: w.port, target: addrOf(w), success: r.success, reason: r.reason, label: w.label })
+      if (r.success) notify(`已自动重连 ${w.label || addrOf(w)}`, 'success')
+    } catch {
+      /* 单台失败不影响其他 */
+    }
+  }
+  pollDevices(true)
+}
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null)
+  const cfg = store.load()
+  adb.init(cfg.adbPath)
+  appmeta.init({
+    cacheDir: path.join(app.getPath('userData'), 'app-cache'),
+    aapt: (cfg.settings && cfg.settings.aaptPath) || ''
+  })
+  try {
+    await adb.startServer()
+  } catch {
+    /* ignore */
+  }
+
+  createWindow()
+  ipc.register(win)
+
+  // 等界面准备好再推第一批数据
+  win.webContents.once('did-finish-load', async () => {
+    pollDevices(true)
+    setTimeout(() => autoReconnect(), 600)
+  })
+
+  pollTimer = setInterval(() => pollDevices(false), 2000)
+
+  if (process.env.ADBTOOL_SMOKE === '1') runSmoke()
+  if (process.env.ADBTOOL_SELFTEST === '1') runSelfTest()
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (pollTimer) clearInterval(pollTimer)
+  adb.killAll()
+  app.quit()
+})
+
+app.on('before-quit', () => {
+  if (pollTimer) clearInterval(pollTimer)
+  adb.killAll()
+})
+
+// ------------------------------------------------------------ 定向自检（ADBTOOL_SELFTEST=1）
+// 只跑投屏 / 录屏 / 压测 / UI 层级 / 存储 / 电池 / 开关 / 报告这几条新链路，约 1 分钟，不截图
+async function runSelfTest() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const logFile = path.join(app.getPath('temp'), 'adbtool-selftest.log')
+  try {
+    fs.writeFileSync(logFile, '')
+  } catch {
+    /* ignore */
+  }
+  const say = (k, v) => {
+    const line = k + '=' + (typeof v === 'string' ? v : JSON.stringify(v))
+    try {
+      fs.appendFileSync(logFile, line + '\n')
+    } catch {
+      /* ignore */
+    }
+    try {
+      console.log(line)
+    } catch {
+      /* ignore */
+    }
+  }
+  const exec = (js) => win.webContents.executeJavaScript(js, true)
+  const snap = async (name) => {
+    const img = await win.webContents.capturePage()
+    const f = path.join(app.getPath('temp'), 'adbtool-st-' + name + '.png')
+    fs.writeFileSync(f, img.toPNG())
+    return f
+  }
+  try {
+    win.webContents.on('render-process-gone', (_e, d) => say('ST_RENDER_GONE', d && d.reason))
+    win.webContents.on('console-message', (_e, lvl, msg) => {
+      if (lvl >= 2) say('ST_CONSOLE', msg)
+    })
+    await sleep(2600)
+    await win.showInactive()
+
+    const n = await exec('state.devices.length')
+    say('ST_DEVICES', n)
+    if (!n) {
+      say('ST_DONE', '无设备')
+      await sleep(300)
+      return app.quit()
+    }
+
+    // 左侧栏：默认折叠态 + 标题图标 + 设备区右键菜单
+    say(
+      'ST_WIFI_FOLD',
+      await exec(
+        "({ total: state.devices.length, listed: document.querySelectorAll('#deviceList .dev-item').length, ghost: document.querySelectorAll('#devGhost:not(.hidden)').length, collapsed: document.querySelector('#wifiCard').classList.contains('collapsed'), chip: document.querySelectorAll('#wifiCard .chip-status').length, ico: document.querySelectorAll('#wifiCard .card-ico, #devCard .card-ico').length, pill: document.querySelector('#devCount').textContent })"
+      )
+    )
+    say(
+      'ST_SIDE_BOX',
+      await exec(
+        "(function(){const c=document.querySelector('#devCard').getBoundingClientRect();const s=document.querySelector('.side-scroll').getBoundingClientRect();const g=document.querySelector('#devGhost');return {cardBottom:Math.round(c.bottom),scrollBottom:Math.round(s.bottom),ghostText:g&&!g.classList.contains('hidden')?g.textContent.trim():''}})()"
+      )
+    )
+    say('ST_SHOT_SIDEBAR', await snap('sidebar'))
+    say(
+      'ST_DEV_MENU',
+      await exec(
+        "(function(){window.removeEventListener('blur',hideMenu);const c=document.querySelector('#devCard');c.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:260,clientY:520}));const m=document.querySelector('.ctx-menu');return m?m.querySelectorAll('button').length+'|'+Array.from(m.querySelectorAll('button')).map(b=>b.textContent).join(','):'no-menu'})()"
+      )
+    )
+    say('ST_SHOT_DEVMENU', await snap('devmenu'))
+    await exec("hideMenu(); window.addEventListener('blur', hideMenu)")
+
+    // 投屏：取一帧 + 连续 4 秒 + 一次点击
+
+    await exec("switchTab('mirror')")
+    await sleep(400)
+    say('ST_MIRROR_SIZE', await exec('JSON.stringify(state.current ? 1 : 0)'))
+    const race = (p, ms, tag) => Promise.race([p, sleep(ms).then(() => 'TIMEOUT:' + tag)])
+    say('ST_SIZE_ASYNC', await race(exec("(async () => { const r = await api.mirror.size(state.current); return r.ok ? 'ok' : 'ERR:' + r.error })()"), 20000, 'size'))
+    const oneFrame = await race(
+      exec(
+        "(async () => { const r = await api.mirror.frame(state.current); return r.ok ? r.data.bytes + 'B/' + r.data.ms + 'ms/' + (r.data.url || '').slice(0, 8) : 'ERR:' + r.error })()"
+      ),
+      20000,
+      'frame'
+    )
+    say('ST_FRAME', oneFrame)
+    await exec('mirrorStart()')
+    await sleep(4200)
+    say(
+      'ST_MIRROR',
+      await exec(
+        "({ stat: document.querySelector('#mvStat').textContent, img: (document.querySelector('#mirrorImg').src || '').length, empty: document.querySelector('#mirrorEmpty').classList.contains('hidden') })"
+      )
+    )
+    const s = await exec('JSON.stringify(mirror.size || null)')
+    say('ST_MIRROR_WH', s)
+    say('ST_SHOT_MIRROR', await snap('mirror'))
+    const tap = await exec(
+      "(async () => { const sz = mirror.size || {w:100,h:200}; const r = await api.mirror.tap(state.current, Math.round(sz.w/2), Math.round(sz.h/2)); return r.ok ? 'ok' : 'ERR:'+r.error })()"
+    )
+    say('ST_TAP', tap)
+    const key = await exec(
+      "(async () => { const r = await api.mirror.key(state.current, 'back'); return r.ok ? 'ok' : 'ERR:'+r.error })()"
+    )
+    say('ST_KEY', key)
+    await exec('mirrorStop("自检")')
+
+    // 录屏：录 3 秒后停
+    const recStart = await exec(
+      "(async () => { const r = await api.rec.start(state.current, { timeLimit: 10, bitrate: 2000000 }); return r.ok ? r.data : 'ERR:' + r.error })()"
+    )
+    say('ST_REC_START', recStart)
+    await sleep(3200)
+    const recStop = await exec(
+      "(async () => { const r = await api.rec.stop(state.current); return r.ok ? { secs: r.data.secs, size: r.data.size, local: r.data.local } : 'ERR:' + r.error })()"
+    )
+    say('ST_REC_STOP', recStop)
+
+    // 压测：30 个事件
+    const mk = await exec(
+      "(async () => { const r = await api.monkey.run(state.current, { events: 30, throttle: 120 }); return r.ok ? { injected: r.data.injected, finished: r.data.finished, crashes: r.data.crashes.length } : 'ERR:' + r.error })()"
+    )
+    say('ST_MONKEY', mk)
+
+    // UI 层级
+    const ui = await exec(
+      "(async () => { const r = await api.ui.dump(state.current); return r.ok ? { total: r.data.total, first: (r.data.nodes[0]||{}).cls || '' } : 'ERR:' + r.error })()"
+    )
+    say('ST_UI', ui)
+
+    // 存储 / 电池 / 开关
+    say(
+      'ST_STORE',
+      await exec(
+        "(async () => { const r = await api.store.top(state.current, '/sdcard', 5); return r.ok ? { rows: r.data.rows.length, top: r.data.rows[0] && r.data.rows[0].name } : 'ERR:' + r.error })()"
+      )
+    )
+    say(
+      'ST_BATT',
+      await exec(
+        '(async () => { const r = await api.batt.detail(state.current); return r.ok ? { level: r.data.level, t: r.data.temperatureC, cycle: r.data.cycleCount } : "ERR:" + r.error })()'
+      )
+    )
+    say(
+      'ST_TOGGLES',
+      await exec(
+        '(async () => { const r = await api.toggles.get(state.current); return r.ok ? Object.keys(r.data).map(k => k + ":" + (r.data[k].on ? 1 : 0)).join(",") : "ERR:" + r.error })()'
+      )
+    )
+    say(
+      'ST_REPORT_HTML',
+      await exec(
+        '(async () => { const r = await api.report.html(state.current); return r.ok ? r.data.path : "ERR:" + r.error })()'
+      )
+    )
+    say(
+      'ST_REPORT_CSV',
+      await exec(
+        '(async () => { const r = await api.report.csv(state.current); return r.ok ? r.data.count + "|" + r.data.path : "ERR:" + r.error })()'
+      )
+    )
+
+    // 文件预览：拿 /sdcard 下第一张图片试（没有就跳过）
+    const pv = await exec(
+      `(async () => {
+        const r = await api.fs.list(state.current, '/sdcard/DCIM')
+        if (!r.ok) return 'no-dcim'
+        const files = []
+        const walk = async (dir, depth) => {
+          if (depth > 2) return
+          const l = await api.fs.list(state.current, dir)
+          if (!l.ok) return
+          for (const e of l.data.entries || []) {
+            if (e.dir) await walk(e.path, depth + 1)
+            else if (/\\.(png|jpe?g)$/i.test(e.name) && files.length < 1) files.push(e)
+          }
+        }
+        await walk('/sdcard/DCIM', 0)
+        if (!files.length) return 'no-image'
+        const p = await api.preview.file(state.current, files[0].path)
+        return p.ok ? { kind: p.data.kind, name: p.data.name, bytes: (p.data.dataUrl || '').length } : 'ERR:' + p.error
+      })()`
+    )
+    say('ST_PREVIEW', pv)
+
+    // 工具页 DOM 是否都渲染出来
+    await exec("switchTab('tools')")
+    await sleep(2600)
+    say(
+      'ST_TOOLS_DOM',
+      await exec(
+        "({ tg: document.querySelectorAll('#tgGrid .tg').length, batt: document.querySelectorAll('#btOut b').length, panels: document.querySelectorAll('#pane-tools .panel').length })"
+      )
+    )
+    say('ST_BATT_BOX', await exec("(function(){const o=document.querySelector('#btOut');const p=o.closest('.panel');const cs=getComputedStyle(o);const ps=getComputedStyle(p);const last=o.lastElementChild;return {rows:o.children.length,oH:Math.round(o.getBoundingClientRect().height),oTop:Math.round(o.getBoundingClientRect().top),lastBottom:Math.round(last.getBoundingClientRect().bottom),pH:Math.round(p.getBoundingClientRect().height),pBottom:Math.round(p.getBoundingClientRect().bottom),of:ps.overflow,oOf:cs.overflow,disp:ps.display,lh:cs.lineHeight}})()"))
+    say('ST_SHOT_TOOLS', await snap('tools'))
+    if (process.env.ADBTOOL_CLEAN === '1') say('ST_CLEAN', await exec("(async () => { await cleanGhosts(); return 'listed=' + document.querySelectorAll('#deviceList .dev-item').length + ' total=' + state.devices.length })()"))
+    say('ST_DONE', 'ok')
+  } catch (e) {
+    say('ST_ERR', (e && e.message) || String(e))
+  }
+  await sleep(400)
+  app.quit()
+}
+
+// ------------------------------------------------------------ 无头自检（ADBTOOL_SMOKE=1）
+// 真机环境下跑一遍各页并截图，验证渲染与数据链路
+async function runSmoke() {
+  // 主进程 stdout 在重定向时是块缓冲，自检过程另写一份到文件，便于定位卡点
+  const smokeLog = path.join(app.getPath('temp'), 'adbtool-smoke.log')
+  try {
+    fs.writeFileSync(smokeLog, '')
+  } catch {
+    /* ignore */
+  }
+  // 管道被父进程关掉时写 stdout 会抛 EPIPE（异步 error 事件），会变成未捕获异常并弹框卡住自检
+  const swallow = () => {}
+  try {
+    process.stdout.on('error', swallow)
+    process.stderr.on('error', swallow)
+  } catch {
+    /* ignore */
+  }
+  const rawLog = console.log.bind(console)
+  console.log = (...a) => {
+    try {
+      fs.appendFileSync(smokeLog, a.map(String).join(' ') + '\n')
+    } catch {
+      /* ignore */
+    }
+    try {
+      rawLog(...a)
+    } catch {
+      /* ignore */
+    }
+  }
+  const step = (n) => console.log('SMOKE_STEP=' + n + ' t=' + Date.now())
+  step('start')
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const shot = async (name) => {
+    try {
+      // 窗口被别的程序完全盖住时 Chromium 会跳过合成，capturePage 只能拿到旧帧；
+      // 临时置顶 + 强制重绘，抓完再取消置顶
+      if (!win.isVisible()) win.showInactive()
+      win.show()
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.moveTop()
+      win.focus()
+      win.webContents.invalidate()
+      await sleep(360)
+      await win.webContents.capturePage()
+      await sleep(200)
+      win.webContents.invalidate()
+      const img = await win.webContents.capturePage()
+      const out = path.join(app.getPath('temp'), `adbtool-smoke-${name}.png`)
+      fs.writeFileSync(out, img.toPNG())
+      win.setAlwaysOnTop(false)
+      console.log('SMOKE_PNG=' + out)
+    } catch (e) {
+      try {
+        win.setAlwaysOnTop(false)
+      } catch {
+        /* ignore */
+      }
+      console.log('SMOKE_ERR=' + name + ':' + e.message)
+    }
+  }
+  const exec = async (code) => {
+    try {
+      return await win.webContents.executeJavaScript(code)
+    } catch (e) {
+      console.log('SMOKE_EVAL_ERR=' + e.message)
+      return null
+    }
+  }
+
+  await sleep(4000)
+  await shot('1-overview')
+
+  const n = await exec('typeof state !== "undefined" ? state.devices.length : -1')
+  console.log('SMOKE_DEVICES=' + n)
+  if (!n || n < 0) {
+    console.log('SMOKE_DONE (无设备，只验证空状态)')
+    await sleep(300)
+    app.quit()
+    return
+  }
+
+  await exec("switchTab('apps')")
+  await sleep(7000)
+  await shot('2-apps')
+
+  // 无线调试卡片折叠 + 折叠态也能看到连的哪台
+  const wifiFold = await exec(
+    `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      setWifiCollapsed(true, true)
+      await wait(150)
+      const card = document.querySelector('#wifiCard')
+      const body = document.querySelector('#wifiCard .wbody')
+      const out = {
+        collapsed: card.classList.contains('collapsed'),
+        bodyHidden: getComputedStyle(body).display === 'none',
+        chip: document.querySelector('#wifiState').textContent,
+        saved: localStorage.getItem('ui.wifiCollapsed')
+      }
+      document.querySelector('#wifiToggle').click()
+      await wait(150)
+      out.reopened = !card.classList.contains('collapsed')
+      out.savedAfterOpen = localStorage.getItem('ui.wifiCollapsed')
+      return out
+    })()`
+  )
+  console.log('SMOKE_WIFIFOLD=' + JSON.stringify(wifiFold))
+  await exec("setWifiCollapsed(true, true)")
+  await sleep(250)
+  await shot('1b-wifi-folded')
+  await exec("setWifiCollapsed(false, true)")
+  // 中文名 / 图标（系统应用里挑个小包，只读关键段）
+  await exec(
+    "state.appFilter='system'; $$('#appFilter button').forEach(b=>b.classList.toggle('active', b.dataset.f==='system')); renderApps()"
+  )
+  await sleep(600)
+  const nm = await exec(
+    "(async()=>{const r=await api.apps.names(state.current,'com.android.bluetooth',0); if(!r.ok) return 'ERR:'+r.error; applyName('com.android.bluetooth', r.data); return (r.data.label||'(空)')+'|'+(r.data.icon?'icon':'noicon')+'|'+(r.data.cached?'cached':'fresh')})()"
+  )
+  console.log('SMOKE_NAME=' + nm)
+  await sleep(700)
+  await exec(
+    "const r=document.querySelector('#appList .app-row[data-pkg=\"com.android.bluetooth\"]'); if(r) r.scrollIntoView({block:'center'}); r? 'ok':'missing'"
+  )
+  await sleep(500)
+  await shot('2b-names')
+  await exec(
+    "state.appFilter='third'; $$('#appFilter button').forEach(b=>b.classList.toggle('active', b.dataset.f==='third')); renderApps()"
+  )
+  await sleep(400)
+
+  await exec("switchTab('term'); runTerm('getprop ro.product.model; getprop ro.build.version.release; wm size')")
+  await sleep(3000)
+  await shot('3-term')
+
+  step('logcat')
+  await exec("switchTab('logcat'); startLogcat()")
+  step('logcat-started')
+  await sleep(5000)
+  await shot('4-logcat')
+  await exec('stopLogcat(true)')
+
+  step('screen')
+  await exec("switchTab('screen'); doScreenshot()")
+  await sleep(13000)
+  await shot('5-screen')
+
+  // 缩放验证：放大到 240% 再适应窗口，两次都截图确认
+  const zoomInfo = await exec('shotZoomCenter(2.4); shotZoom().scale')
+  console.log('SMOKE_ZOOM=' + zoomInfo)
+  await sleep(900)
+  await shot('6-zoom')
+  await exec('shotFit()')
+  await sleep(600)
+  const fitInfo = await exec('shotZoom().scale')
+  console.log('SMOKE_FIT=' + fitInfo)
+
+  // 应用详情抽屉
+  await exec("switchTab('apps'); openAppDetail('com.tencent.mm')")
+  await sleep(6000)
+  const detail = await exec(
+    "(() => { const b = document.querySelector('#drawerBody'); const o = document.querySelector('#appDrawer'); return { hidden: o.classList.contains('hidden'), rows: b.querySelectorAll('.drow').length, perms: b.querySelectorAll('.perm').length, len: b.innerText.length } })()"
+  )
+  console.log('SMOKE_DETAIL=' + JSON.stringify(detail))
+  await shot('7-detail')
+  await exec('closeDrawer()')
+
+  // 批量多选
+  await exec("switchTab('apps'); toggleBatch(true); batchPickAll(false)")
+  await sleep(800)
+  const batchInfo = await exec(
+    "(() => ({ on: state.batch.on, sel: state.batch.sel.size, barHidden: document.querySelector('#batchBar').classList.contains('hidden'), chk: document.querySelectorAll('#appList .chk').length, picked: document.querySelectorAll('#appList .app-row.picked').length, info: document.querySelector('#batchInfo').textContent }))()"
+  )
+  console.log('SMOKE_BATCH=' + JSON.stringify(batchInfo))
+  await shot('8-batch')
+  await exec('toggleBatch(false)')
+
+  // 文件管理
+  await exec("switchTab('files')")
+  await sleep(6000)
+  const fsInfo = await exec(
+    "(() => ({ path: state.fs.path, rows: document.querySelectorAll('#fsList .fs-row').length, dirs: document.querySelectorAll('#fsList .fs-row.is-dir').length, head: document.querySelector('#fsCount').textContent, err: state.fs.error, active: (document.querySelector('.pane.active') || {}).id, tab: (document.querySelector('#tabs .tab.active') || {}).textContent }))()"
+  )
+  console.log('SMOKE_FS=' + JSON.stringify(fsInfo))
+  await exec(
+    "(() => { const r = document.querySelectorAll('#fsList .fs-row'); if (r[2]) r[2].click(); if (r[3]) r[3].click(); return state.fs.sel.size })()"
+  )
+  await sleep(400)
+  const fsSel = await exec("document.querySelector('#fsSel').textContent")
+  console.log('SMOKE_FS_SEL=' + fsSel)
+
+  // 常用目录标签：点了要真的跳过去（这里曾经整排都点不动）
+  const chipInfo = await exec(
+    `(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const chip = Array.from(document.querySelectorAll('.fs-quick .chip[data-fs]')).find(
+        (b) => b.dataset.fs === '/sdcard/Download'
+      )
+      if (!chip) return { found: false }
+      const before = state.fs.path
+      const bound = document.querySelectorAll('.fs-quick .chip[data-fs]').length
+      chip.click()
+      for (let i = 0; i < 60 && (state.fs.loading || state.fs.path !== '/sdcard/Download'); i++) await wait(200)
+      await wait(400)
+      const activeEl = document.querySelector('.fs-quick .chip.active')
+      return {
+        found: true,
+        bound,
+        before,
+        after: state.fs.path,
+        active: activeEl ? activeEl.textContent : '',
+        rows: document.querySelectorAll('#fsList .fs-row').length,
+        head: document.querySelector('#fsCount').textContent
+      }
+    })()`
+  )
+  console.log('SMOKE_FSCHIP=' + JSON.stringify(chipInfo))
+  await shot('9a-fschip')
+  await exec(
+    "(async () => { const wait = (ms) => new Promise((r) => setTimeout(r, ms)); fsLoad('/sdcard'); for (let i = 0; i < 60 && (state.fs.loading || state.fs.path !== '/sdcard'); i++) await wait(200); return state.fs.path })()"
+  )
+  await sleep(400)
+
+  const lfInfo = await exec(
+    "(() => ({ path: state.lf.path, rows: document.querySelectorAll('#lfList .fs-row').length, count: document.querySelector('#lfCount').textContent }))()"
+  )
+  console.log('SMOKE_LF=' + JSON.stringify(lfInfo))
+  await shot('9-files')
+
+  // 传输队列：把一个临时小文件推到 /data/local/tmp
+  const tmpUp = path.join(app.getPath('temp'), 'adbtool-xfer-test.txt')
+  fs.writeFileSync(tmpUp, 'adb manager transfer probe\n'.repeat(200))
+  const xfIds = await exec(
+    `(async () => { const r = await api.xf.push(state.current, ${JSON.stringify([tmpUp])}, '/data/local/tmp'); return r.ok ? r.data.ids.join(',') : 'ERR:' + r.error })()`
+  )
+  console.log('SMOKE_XF_PUSH=' + xfIds)
+  let xfState = null
+  for (let i = 0; i < 40; i++) {
+    await sleep(1000)
+    xfState = await exec(
+      "(() => { const t = state.xf.find(x => x.name === 'adbtool-xfer-test.txt'); return t ? { state: t.state, percent: t.percent, rows: document.querySelectorAll('#xfList .xf-row').length, sum: document.querySelector('#xfSummary').textContent } : { none: true, rows: document.querySelectorAll('#xfList .xf-row').length } })()"
+    )
+    if (xfState && (xfState.state === 'done' || xfState.state === 'error')) break
+  }
+  console.log('SMOKE_XF=' + JSON.stringify(xfState))
+  await sleep(400)
+  await shot('9b-xfer')
+  try {
+    fs.unlinkSync(tmpUp)
+  } catch {
+    /* ignore */
+  }
+
+  // 性能页
+  await exec("switchTab('perf')")
+  await sleep(9000)
+  const perfInfo = await exec(
+    "(() => ({ running: state.perf.running, pts: state.perf.series.cpu.length, cpu: document.querySelector('#perfCpuVal').textContent, mem: document.querySelector('#perfMemVal').textContent, batt: document.querySelector('#perfBattVal').textContent, net: document.querySelector('#perfNetVal').textContent, procs: document.querySelectorAll('#perfProcList .proc-row').length, stat: document.querySelector('#perfStat').textContent }))()"
+  )
+  console.log('SMOKE_PERF=' + JSON.stringify(perfInfo))
+  await exec('loadCrashes()')
+  await sleep(3000)
+  const crashInfo = await exec("document.querySelectorAll('#perfCrashList .crash-row').length")
+  console.log('SMOKE_CRASH=' + crashInfo)
+  console.log(
+    'SMOKE_ANR=' +
+      (await exec("document.querySelectorAll('#perfCrashList .crash-row.clickable').length"))
+  )
+  await shot('10-perf')
+
+  // 单应用跟踪：先把设置页拉起来，再跟踪它
+  await exec("(async () => { await api.apps.action(state.current, 'com.android.settings', 'launch'); return 1 })()")
+  await sleep(3500)
+  await exec("$('#perfPkg').value = 'com.android.settings'; appTrackStart()")
+  await sleep(16000)
+  const appTrack = await exec(
+    "(() => ({ running: state.perf.app.running, fps: document.querySelector('#perfFpsVal').textContent, cpu: document.querySelector('#perfAppCpuVal').textContent, mem: document.querySelector('#perfAppMemVal').textContent, pts: Math.max(state.perf.app.series.fps.length, state.perf.app.series.cpu.length, state.perf.app.series.mem.length), stat: document.querySelector('#perfAppStat').textContent }))()"
+  )
+  console.log('SMOKE_APPTRACK=' + JSON.stringify(appTrack))
+  await shot('10b-apptrack')
+  const cold = await exec(
+    "(async () => { const r = await api.perf.coldStart(state.current, 'com.android.settings'); return r.ok ? r.data.totalTime + '|' + r.data.component : 'ERR:' + r.error })()"
+  )
+  console.log('SMOKE_COLD=' + cold)
+  // 再用界面按钮走一遍，让面板里留下可见结果（截图用）
+  const coldUi = await exec(
+    "(async () => { $('#perfPkg').value = 'com.android.settings'; await coldStartTest(); await new Promise(r => setTimeout(r, 600)); return ($('#perfAppOut').innerText || '').replace(/\\s+/g, ' ').slice(0, 160) })()"
+  )
+  console.log('SMOKE_COLD_UI=' + coldUi)
+  await exec("(() => { const p = document.querySelector('#pane-perf'); p.scrollTop = 10000; return p.scrollTop })()")
+  await sleep(1200)
+  await shot('10c-cold')
+  await exec('appTrackStop()')
+
+  // 体验收尾：设置 / 诊断 / 命令日志 / 右键菜单
+  await exec('openSettings()')
+  await sleep(600)
+  const setInfo = await exec(
+    "(() => ({ open: !document.querySelector('#utilDrawer').classList.contains('hidden'), rows: document.querySelectorAll('#utilBody .set-row').length, title: document.querySelector('#utilTitle').textContent }))()"
+  )
+  console.log('SMOKE_SETTINGS=' + JSON.stringify(setInfo))
+  await shot('11-settings')
+  await exec('closeUtil()')
+  await sleep(300)
+
+  await exec('openDiag()')
+  await sleep(9000)
+  const diagInfo = await exec(
+    "(() => ({ rows: document.querySelectorAll('#utilBody .diag-row').length, sub: document.querySelector('#utilSub').textContent, bad: document.querySelectorAll('#utilBody .diag-row.bad').length }))()"
+  )
+  console.log('SMOKE_DIAG=' + JSON.stringify(diagInfo))
+  await shot('12-diag')
+  await exec('closeUtil()')
+  await sleep(300)
+
+  await exec('openCmdLog()')
+  await sleep(1500)
+  const logInfo = await exec("document.querySelectorAll('#cmdLogList .cmdlog-row').length")
+  console.log('SMOKE_CMDLOG=' + logInfo)
+  await shot('13-cmdlog')
+  await exec('closeUtil()')
+  await sleep(300)
+
+  // 文件列表右键菜单
+  await exec("switchTab('files')")
+  await sleep(4000)
+  const ctxInfo = await exec(
+    "(() => { const rows = document.querySelectorAll('#fsList .fs-row'); const r = rows[1] || rows[0]; if (!r) return { rows: 0 }; const rect = r.getBoundingClientRect(); r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: rect.left + 120, clientY: rect.top + 10 })); const m = document.querySelector('.ctx-menu'); return { rows: rows.length, menu: !!m, items: m ? m.querySelectorAll('button').length : 0, picked: document.querySelectorAll('#fsList .fs-row.picked').length } })()"
+  )
+  console.log('SMOKE_CTX=' + JSON.stringify(ctxInfo))
+
+  // 点菜单项：按下时菜单不能消失（否则 click 落在被移除的节点上，选择等于无效），点完必须关闭
+  const ctxClick = await exec(
+    `(async () => {
+      const sleep2 = (ms) => new Promise((r) => setTimeout(r, ms))
+      hideMenu()
+      const rows = document.querySelectorAll('#fsList .fs-row')
+      const row = rows[1] || rows[0]
+      if (!row) return { rows: 0 }
+      const rr = row.getBoundingClientRect()
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: rr.left + 120, clientY: rr.top + 10 }))
+      await sleep2(50)
+      const menu = document.querySelector('.ctx-menu')
+      if (!menu) return { opened: false }
+      const btns = Array.from(menu.querySelectorAll('button'))
+      const hit = btns.find((b) => b.textContent === '复制路径') || btns[btns.length - 1]
+      const br = hit.getBoundingClientRect()
+      const opt = { bubbles: true, clientX: br.left + 8, clientY: br.top + 8 }
+      hit.dispatchEvent(new MouseEvent('mousedown', opt))
+      await sleep2(40)
+      const openAfterDown = !!document.querySelector('.ctx-menu')
+      hit.dispatchEvent(new MouseEvent('mouseup', opt))
+      hit.dispatchEvent(new MouseEvent('click', opt))
+      await sleep2(120)
+      return {
+        opened: true,
+        items: btns.length,
+        label: hit.textContent,
+        openAfterDown,
+        openAfterClick: !!document.querySelector('.ctx-menu')
+      }
+    })()`
+  )
+  console.log('SMOKE_CTX_CLICK=' + JSON.stringify(ctxClick))
+
+  await exec(
+    "(() => { hideMenu(); const rows = document.querySelectorAll('#fsList .fs-row'); const r = rows[1] || rows[0]; if (!r) return 0; const rect = r.getBoundingClientRect(); r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: rect.left + 120, clientY: rect.top + 10 })); return 1 })()"
+  )
+  await sleep(200)
+  await shot('14-ctxmenu')
+  await exec('hideMenu()')
+
+  // 已保存设备右键菜单（没有记录就临时塞一条，测完删掉）
+  const savedInfo = await exec(
+    `(async () => {
+      let seeded = false
+      const pick = () => document.querySelector('#savedList .saved-item')
+      if (!pick()) {
+        await api.wireless.save({ host: '192.168.5.99', port: 5555, label: 'smoke-test', autoReconnect: false })
+        state.saved = (await api.wireless.list()).data || []
+        renderSaved()
+        seeded = true
+      }
+      // 2 秒轮询会重渲染一次，等它稳定下来再抓
+      for (let i = 0; i < 20 && !pick(); i++) await new Promise((r) => setTimeout(r, 200))
+      const el = pick()
+      if (!el) return { skipped: true, seeded }
+      const rect = el.getBoundingClientRect()
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: rect.left + 60, clientY: rect.top + 10 }))
+      const m = document.querySelector('.ctx-menu')
+      return { seeded, menu: !!m, items: m ? m.querySelectorAll('button').length : 0 }
+    })()`
+  )
+  console.log('SMOKE_SAVED_CTX=' + JSON.stringify(savedInfo))
+  await shot('15-savedctx')
+  await exec('hideMenu()')
+  if (savedInfo && savedInfo.seeded) {
+    await exec(
+      `(async () => { const list = (await api.wireless.list()).data || []; for (const w of list) { if (w.label === 'smoke-test') await api.wireless.remove(w.id) } state.saved = (await api.wireless.list()).data || []; renderSaved(); return true })()`
+    )
+  }
+
+  console.log('SMOKE_DONE')
+  await sleep(300)
+  app.quit()
+}

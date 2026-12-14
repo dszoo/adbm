@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    />
+    <title>ADB 手机管家</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- ================= 左侧栏 ================= -->
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="logo">A</div>
+          <div class="brand-text">
+            <div class="brand-name">ADB 手机管家</div>
+            <div class="brand-sub">v0.3.1 · 投屏 · 工具页</div>
+          </div>
+        </div>
+
+        <div class="side-scroll">
+          <!-- ---------- 无线调试 ---------- -->
+          <section class="card collapsible" id="wifiCard">
+            <div class="card-title" id="wifiToggle" role="button" tabindex="0" title="点击折叠 / 展开">
+              <span class="card-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M5 12.6a10 10 0 0 1 14 0" /><path d="M8.2 15.8a5.4 5.4 0 0 1 7.6 0" /><circle cx="12" cy="19" r="1.1" /></svg>
+              </span>
+              <span class="chev">▾</span>
+              <span>无线调试</span>
+            </div>
+            <div class="wbody">
+            <p class="tip">手机与电脑连同一个 Wi-Fi，手机已开启「开发者选项 → 无线调试」。</p>
+
+            <div class="row">
+              <input id="wHost" class="input" placeholder="手机 IP，如 192.168.1.23" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="row two">
+              <input id="wPort" class="input" placeholder="端口" value="5555" autocomplete="off" />
+              <button id="btnConnect" class="btn primary">连接</button>
+            </div>
+
+            <div class="row">
+              <button id="btnScan" class="btn ghost flex1">扫描局域网</button>
+              <button id="btnPairOpen" class="btn ghost flex1">配对设备…</button>
+            </div>
+
+            <div id="pairBox" class="pair-box hidden">
+              <p class="tip">
+                点手机「使用配对码配对设备」，把弹窗里的<b>端口</b>和 <b>6 位码</b>填进来（配对端口和连接端口不同）。
+              </p>
+              <div class="row two">
+                <input id="pPort" class="input" placeholder="配对端口" autocomplete="off" />
+                <input id="pCode" class="input" placeholder="配对码" autocomplete="off" />
+              </div>
+              <button id="btnPair" class="btn primary block">开始配对</button>
+            </div>
+
+            <div id="scanList" class="scan-list hidden"></div>
+
+            <div class="saved-head">
+              <span>已保存设备</span>
+              <label class="mini-toggle">
+                <input type="checkbox" id="autoReconnect" checked />
+                <span>启动自动重连</span>
+              </label>
+            </div>
+            <div id="savedList" class="saved-list">
+              <div class="empty-mini">连接成功后会自动记在这里</div>
+            </div>
+            <div class="saved-foot">
+              <span class="dim">右键设备可改别名 / 分组</span>
+              <button id="btnHistory" class="link-btn">连接历史</button>
+            </div>
+            </div>
+          </section>
+
+          <!-- ---------- 设备列表 ---------- -->
+          <section class="card" id="devCard">
+            <div class="card-title" id="devTitle" title="在这个面板任意位置右键：刷新 / 清理离线 / 重启服务 / 诊断 / 复制序列号">
+              <span class="card-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.4" /><path d="M10.5 5.6h3" /><path d="M11 18.6h2" /></svg>
+              </span>
+              <span>已连接设备</span>
+              <span class="pill" id="devCount">0</span>
+            </div>
+            <div id="deviceList" class="device-list">
+              <div class="empty-mini">暂无设备</div>
+            </div>
+            <div id="devGhost" class="dev-ghost hidden"></div>
+          </section>
+        </div>
+
+        <footer class="side-foot">
+          <div id="adbState" class="adb-state">正在检测 adb…</div>
+          <div class="foot-btns">
+            <button id="btnRestartAdb" class="btn tiny">重启服务</button>
+            <button id="btnPickAdb" class="btn tiny">选择 adb</button>
+          </div>
+          <div class="foot-links">
+            <button id="btnSettings" class="link-btn" title="设置（Ctrl+,）">设置</button>
+            <button id="btnDiag" class="link-btn" title="一键诊断（Ctrl+D）">诊断</button>
+            <button id="btnCmdLog" class="link-btn" title="命令日志（Ctrl+K）">命令日志</button>
+            <button id="btnHelp" class="link-btn" title="快捷键一览（F1）">快捷键</button>
+          </div>
+        </footer>
+      </aside>
+
+      <!-- ================= 主区域 ================= -->
+      <main class="main">
+        <div id="mainEmpty" class="main-empty">
+          <div class="me-icon">📱</div>
+          <h2>先连一台手机</h2>
+          <p>推荐无线：手机开「无线调试」→ 点上方<b>配对设备</b>输入配对码 → 再点<b>连接</b>。</p>
+          <p class="dim">USB 连接的话，插上数据线、手机点「允许 USB 调试」即可自动出现。</p>
+        </div>
+
+        <div id="devicePane" class="device-pane hidden">
+          <header class="dev-head">
+            <div class="dev-id">
+              <div class="avatar" id="dAvatar">?</div>
+              <div class="dev-meta">
+                <div class="dev-name" id="dModel">—</div>
+                <div class="dev-sub" id="dSerial">—</div>
+              </div>
+            </div>
+            <nav class="tabs" id="tabs">
+              <button class="tab active" data-tab="overview">概览</button>
+              <button class="tab" data-tab="apps">应用</button>
+              <button class="tab" data-tab="files">文件</button>
+              <button class="tab" data-tab="mirror">投屏</button>
+              <button class="tab" data-tab="perf">性能</button>
+              <button class="tab" data-tab="screen">截图</button>
+              <button class="tab" data-tab="logcat">Logcat</button>
+              <button class="tab" data-tab="term">终端</button>
+              <button class="tab" data-tab="tools">工具</button>
+            </nav>
+          </header>
+
+          <div class="tab-body">
+            <!-- ---------- 概览 ---------- -->
+            <section class="pane active" id="pane-overview">
+              <div class="overview-grid">
+                <div class="panel">
+                  <div class="panel-title">设备信息</div>
+                  <div class="kv" id="infoKv"></div>
+                </div>
+                <div class="panel">
+                  <div class="panel-title">快捷操作</div>
+                  <div class="quick-actions">
+                    <button class="btn ghost" data-act="screenshot">立即截图</button>
+                    <button class="btn ghost" data-act="reload">刷新信息</button>
+                    <button class="btn ghost" data-act="reboot">重启手机</button>
+                    <button class="btn ghost" data-act="reboot-recovery">进 Recovery</button>
+                    <button class="btn ghost" data-act="tcpip">转无线调试</button>
+                    <button class="btn ghost" data-act="openapps">管理应用</button>
+                  </div>
+                  <div class="panel-title mt">设备端信息</div>
+                  <div class="kv dim" id="infoExtra"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ---------- 应用 ---------- -->
+            <section class="pane" id="pane-apps">
+              <div class="toolbar">
+                <input id="appSearch" class="input flex1" placeholder="搜索应用名或包名…" autocomplete="off" />
+                <div class="seg" id="appFilter">
+                  <button class="active" data-f="third">第三方</button>
+                  <button data-f="system">系统</button>
+                  <button data-f="all">全部</button>
+                </div>
+                <button id="btnInstall" class="btn primary">安装 APK</button>
+                <button id="btnBatch" class="btn ghost">批量</button>
+                <button id="btnNames" class="btn ghost" title="读取应用中文名与图标（按需，慢）">补全名称</button>
+                <button id="btnReloadApps" class="btn ghost">刷新</button>
+              </div>
+              <div class="list-head">
+                <span id="appCount">—</span>
+                <span class="dim" id="appTick"></span>
+              </div>
+              <div class="batch-bar hidden" id="batchBar">
+                <span class="batch-info" id="batchInfo">已选 0 个</span>
+                <button class="btn ghost" id="batchAll">全选</button>
+                <button class="btn ghost" id="batchInv">反选</button>
+                <button class="btn ghost" id="batchExport">导出 APK</button>
+                <button class="btn ghost" id="batchEnable">启用</button>
+                <button class="btn ghost" id="batchDisable">禁用</button>
+                <button class="btn danger" id="batchUninstall">卸载</button>
+                <button class="btn ghost" id="batchCancel">退出批量</button>
+              </div>
+              <div id="appList" class="app-list">
+                <div class="empty-mini">选择设备后加载…</div>
+              </div>
+            </section>
+
+            <!-- ---------- 文件（双栏：本机 ↔ 手机） ---------- -->
+            <section class="pane" id="pane-files">
+              <div class="fs-split">
+                <!-- 左：本机 -->
+                <div class="fs-col" id="fsLocalCol">
+                  <div class="fs-col-head">
+                    <span class="fs-col-title">本机</span>
+                    <button id="lfHome" class="btn icon sm" title="主目录">⌂</button>
+                    <button id="lfUp" class="btn icon sm" title="上级目录">↑</button>
+                    <button id="lfRefresh" class="btn icon sm" title="刷新">⟳</button>
+                    <button id="lfPickDir" class="btn icon sm" title="选择其他文件夹">…</button>
+                  </div>
+                  <input id="lfPath" class="input mono sm-input" placeholder="本机目录" autocomplete="off" spellcheck="false" />
+                  <div class="list-head slim">
+                    <span id="lfCount">—</span>
+                    <span class="dim" id="lfSel">未选择</span>
+                  </div>
+                  <div id="lfList" class="fs-list">
+                    <div class="empty-mini">读取本机目录…</div>
+                  </div>
+                  <div class="fs-col-foot">
+                    <button id="lfUpload" class="btn primary sm" title="把选中的本机文件传到手机当前目录">上传到手机 ↑</button>
+                    <button id="lfPullHere" class="btn ghost sm" title="把手机上选中的项目下载到这个目录">下载到此处 ↓</button>
+                    <button id="lfOpenDir" class="btn icon sm" title="在资源管理器打开">↗</button>
+                  </div>
+                </div>
+
+                <!-- 右：手机 -->
+                <div class="fs-col" id="fsDevCol">
+                  <div class="fs-col-head">
+                    <span class="fs-col-title">手机</span>
+                    <button id="fsUp" class="btn icon sm" title="上级目录">↑</button>
+                    <button id="fsReload" class="btn icon sm" title="刷新当前目录">⟳</button>
+                    <button id="fsNewDir" class="btn icon sm" title="新建文件夹">＋</button>
+                    <button id="fsUpload" class="btn ghost sm" title="选择本机文件上传到当前目录">上传</button>
+                    <button id="fsDownload" class="btn ghost sm" title="下载选中的项目">下载</button>
+                    <button id="fsRename" class="btn ghost sm">重命名</button>
+                    <button id="fsDelete" class="btn danger sm">删除</button>
+                  </div>
+                  <div class="fs-path-row">
+                    <input id="fsPath" class="input flex1 mono sm-input" placeholder="/sdcard" autocomplete="off" spellcheck="false" />
+                    <button id="fsGo" class="btn ghost sm">前往</button>
+                  </div>
+                  <div class="toolbar wrap fs-quick">
+                    <button class="btn chip" data-fs="/sdcard">sdcard</button>
+                    <button class="btn chip" data-fs="/sdcard/Download">Download</button>
+                    <button class="btn chip" data-fs="/sdcard/DCIM">DCIM</button>
+                    <button class="btn chip" data-fs="/sdcard/Pictures">Pictures</button>
+                    <button class="btn chip" data-fs="/sdcard/Movies">Movies</button>
+                    <button class="btn chip" data-fs="/sdcard/Documents">Documents</button>
+                    <button class="btn chip" data-fs="/sdcard/Android/data">Android/data</button>
+                    <button class="btn chip" data-fs="/data/local/tmp">local/tmp</button>
+                    <button class="btn chip" id="fsOpenLocal" title="打开最近一次下载保存的目录">下载目录</button>
+                  </div>
+                  <div class="list-head slim">
+                    <span id="fsCount">—</span>
+                    <span class="dim" id="fsSel">未选择</span>
+                    <label class="mini-toggle" title="以 . 开头的隐藏文件/目录">
+                      <input type="checkbox" id="fsHidden" /><span>隐藏项</span>
+                    </label>
+                    <span class="dim" id="fsTip">双击进入 · 右键管理 · 拖本机文件到列表上传</span>
+                  </div>
+                  <div id="fsList" class="fs-list">
+                    <div class="empty-mini">选择设备后加载…</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 传输队列 -->
+              <div id="xfBar" class="xf-bar hidden">
+                <div class="xf-head">
+                  <span id="xfSummary" class="xf-sum">—</span>
+                  <button id="xfToggle" class="btn icon sm" title="展开/收起">▾</button>
+                  <button id="xfClear" class="btn ghost sm" title="清空已完成">清空已完成</button>
+                </div>
+                <div id="xfList" class="xf-list"></div>
+              </div>
+            </section>
+
+            <!-- ---------- 性能 ---------- -->
+            <section class="pane" id="pane-perf">
+              <div class="toolbar wrap">
+                <button id="perfToggle" class="btn primary">开始采样</button>
+                <select id="perfInterval" class="input select">
+                  <option value="1000">1 秒</option>
+                  <option value="2000" selected>2 秒</option>
+                  <option value="5000">5 秒</option>
+                </select>
+                <button id="perfProcs" class="btn ghost">刷新进程</button>
+                <button id="perfCrashes" class="btn ghost">刷新崩溃</button>
+                <button id="perfReport" class="btn ghost">生成环境报告</button>
+                <span class="dim" id="perfStat">未开始</span>
+              </div>
+              <div class="perf-cards">
+                <div class="pcard">
+                  <div class="pcard-head"><span>CPU 占用</span><span class="pcard-peak" id="perfCpuPeak">—</span></div>
+                  <div class="pcard-val" id="perfCpuVal">—</div>
+                  <div class="pcard-sub" id="perfCpuSub">全部核心合计</div>
+                  <canvas class="pchart" id="perfCpuChart" height="56"></canvas>
+                </div>
+                <div class="pcard">
+                  <div class="pcard-head"><span>内存</span><span class="pcard-peak" id="perfMemPeak">—</span></div>
+                  <div class="pcard-val" id="perfMemVal">—</div>
+                  <div class="pcard-sub" id="perfMemSub">已用 / 总计</div>
+                  <canvas class="pchart" id="perfMemChart" height="56"></canvas>
+                </div>
+                <div class="pcard">
+                  <div class="pcard-head"><span>电量 / 温度</span><span class="pcard-peak" id="perfBattPeak">—</span></div>
+                  <div class="pcard-val" id="perfBattVal">—</div>
+                  <div class="pcard-sub" id="perfBattSub">电池 / SoC 温度</div>
+                  <canvas class="pchart" id="perfBattChart" height="56"></canvas>
+                </div>
+                <div class="pcard">
+                  <div class="pcard-head"><span>网络</span><span class="pcard-peak" id="perfNetPeak">—</span></div>
+                  <div class="pcard-val" id="perfNetVal">—</div>
+                  <div class="pcard-sub" id="perfNetSub">下行 / 上行（实时速率）</div>
+                  <canvas class="pchart" id="perfNetChart" height="56"></canvas>
+                </div>
+              </div>
+              <div class="perf-mid">
+                <div class="panel perf-proc-panel">
+                  <div class="panel-title">进程 Top（按 CPU）</div>
+                  <div class="proc-list" id="perfProcList">
+                    <div class="empty-mini">点「刷新进程」查看</div>
+                  </div>
+                </div>
+                <div class="panel perf-crash-panel">
+                  <div class="panel-title">崩溃 / ANR（点击看详情）</div>
+                  <div class="crash-list" id="perfCrashList">
+                    <div class="empty-mini">点「刷新崩溃」查看</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel perf-app-panel">
+                <div class="panel-title">单应用跟踪（帧率 / 该应用 CPU 与内存 / 冷启动）</div>
+                <div class="toolbar wrap">
+                  <input id="perfPkg" class="input mono flex1" placeholder="包名，如 com.tencent.mm" autocomplete="off" spellcheck="false" />
+                  <button id="perfAppStart" class="btn primary">开始跟踪</button>
+                  <button id="perfAppStop" class="btn ghost">停止</button>
+                  <button id="perfFpsOnce" class="btn ghost" title="清空帧统计后采样 5 秒">测 5 秒帧率</button>
+                  <button id="perfCold" class="btn ghost" title="强停后冷启动，读 ThisTime/TotalTime">测冷启动</button>
+                  <span class="dim" id="perfAppStat">未跟踪</span>
+                </div>
+                <div class="perf-app-cards">
+                  <div class="pcard mini">
+                    <div class="pcard-head"><span>帧率</span><span class="pcard-peak" id="perfFpsPeak">—</span></div>
+                    <div class="pcard-val" id="perfFpsVal">—</div>
+                    <div class="pcard-sub" id="perfFpsSub">gfxinfo 统计窗口</div>
+                    <canvas class="pchart" id="perfFpsChart" height="48"></canvas>
+                  </div>
+                  <div class="pcard mini">
+                    <div class="pcard-head"><span>该应用 CPU</span><span class="pcard-peak" id="perfAppCpuPeak">—</span></div>
+                    <div class="pcard-val" id="perfAppCpuVal">—</div>
+                    <div class="pcard-sub" id="perfAppCpuSub">/proc 时间片差值</div>
+                    <canvas class="pchart" id="perfAppCpuChart" height="48"></canvas>
+                  </div>
+                  <div class="pcard mini">
+                    <div class="pcard-head"><span>该应用内存</span><span class="pcard-peak" id="perfAppMemPeak">—</span></div>
+                    <div class="pcard-val" id="perfAppMemVal">—</div>
+                    <div class="pcard-sub" id="perfAppMemSub">VmRSS</div>
+                    <canvas class="pchart" id="perfAppMemChart" height="48"></canvas>
+                  </div>
+                </div>
+                <div id="perfAppOut" class="perf-out"></div>
+              </div>
+            </section>
+
+            <!-- ---------- 截图 ---------- -->
+            <section class="pane" id="pane-screen">
+              <div class="toolbar">
+                <button id="btnShot" class="btn primary">截取当前屏幕</button>
+                <button id="btnOpenShots" class="btn ghost">打开截图目录</button>
+                <div class="zoom-ctl">
+                  <button id="shotOut" class="btn icon" title="缩小（滚轮）">−</button>
+                  <span id="shotZoom" class="zoom-label" title="滚轮缩放 · 拖动平移 · 双击切换适应/1:1">100%</span>
+                  <button id="shotIn" class="btn icon" title="放大（滚轮）">+</button>
+                  <button id="shotFit" class="btn ghost" title="适应窗口（双击画面）">适应</button>
+                  <button id="shot1x" class="btn ghost" title="原始比例 100%">1:1</button>
+                </div>
+                <span class="dim" id="shotTip">滚轮缩放 · 按住拖动平移 · 双击切换</span>
+              </div>
+              <div class="shot-stage" id="shotStage">
+                <div class="shot-empty" id="shotEmpty">点「截取当前屏幕」开始</div>
+                <img id="shotImg" class="shot-img" alt="screenshot" draggable="false" hidden />
+              </div>
+              <div class="shot-history" id="shotHistory"></div>
+            </section>
+
+            <!-- ---------- Logcat ---------- -->
+            <section class="pane" id="pane-logcat">
+              <div class="toolbar wrap">
+                <button id="btnLogStart" class="btn primary">开始抓取</button>
+                <button id="btnLogStop" class="btn ghost" disabled>停止</button>
+                <select id="logLevel" class="input select">
+                  <option value="V">全部</option>
+                  <option value="D">Debug+</option>
+                  <option value="I">Info+</option>
+                  <option value="W">Warn+</option>
+                  <option value="E">Error+</option>
+                </select>
+                <input id="logTag" class="input w120" placeholder="tag" />
+                <input id="logKey" class="input flex1" placeholder="关键字 / 正则过滤" />
+                <input id="logPkg" class="input w160" placeholder="包名(仅该进程)" />
+                <button id="btnLogClear" class="btn ghost">清屏</button>
+                <button id="btnLogExport" class="btn ghost">导出</button>
+                <label class="mini-toggle"><input type="checkbox" id="logPause" /><span>暂停</span></label>
+              </div>
+              <div class="log-wrap"><div id="logView" class="log-view"></div></div>
+              <div class="log-foot"><span id="logStat">未开始</span></div>
+            </section>
+
+            <!-- ---------- 投屏 ---------- -->
+            <section class="pane" id="pane-mirror">
+              <div class="toolbar wrap">
+                <button id="mvStart" class="btn primary">开始投屏</button>
+                <button id="mvStop" class="btn ghost" disabled>停止</button>
+                <button id="mvShot" class="btn ghost">截一帧</button>
+                <span class="dim">间隔</span>
+                <select id="mvInterval" class="input sm-input" style="width: 92px">
+                  <option value="150">150ms</option>
+                  <option value="300" selected>300ms</option>
+                  <option value="500">500ms</option>
+                  <option value="1000">1s</option>
+                </select>
+                <span class="dim">缩放</span>
+                <select id="mvScale" class="input sm-input" style="width: 92px">
+                  <option value="fit" selected>适应窗口</option>
+                  <option value="50">50%</option>
+                  <option value="75">75%</option>
+                  <option value="100">原始</option>
+                </select>
+                <span id="mvStat" class="dim">未开始</span>
+                <span class="flex1"></span>
+                <button id="mvScrcpy" class="btn ghost" title="需要本机有 scrcpy.exe">scrcpy 高帧率</button>
+                <button id="mvScrcpyPick" class="btn ghost sm">指定 scrcpy</button>
+              </div>
+              <div class="mirror-body">
+                <div class="mirror-stage" id="mirrorStage">
+                  <div class="mirror-empty" id="mirrorEmpty">
+                    点「开始投屏」把手机画面拉到这里<br />
+                    <span class="dim">截图流：USB 约 3–6 帧/秒，无线约 1–2 帧/秒；点击 / 拖动 / 滚轮可直接操作手机</span>
+                  </div>
+                  <img id="mirrorImg" class="mirror-img hidden" alt="" />
+                </div>
+                <aside class="mirror-side">
+                  <div class="ms-title">按键</div>
+                  <div class="ms-keys">
+                    <button class="btn ghost sm" data-key="back">返回</button>
+                    <button class="btn ghost sm" data-key="home">Home</button>
+                    <button class="btn ghost sm" data-key="recents">最近</button>
+                    <button class="btn ghost sm" data-key="power">电源</button>
+                    <button class="btn ghost sm" data-key="volumeUp">音量 +</button>
+                    <button class="btn ghost sm" data-key="volumeDown">音量 −</button>
+                    <button class="btn ghost sm" data-key="mute">静音</button>
+                    <button class="btn ghost sm" data-key="wake">唤醒</button>
+                  </div>
+                  <div class="ms-title">文本输入</div>
+                  <div class="ms-row">
+                    <input id="mvText" class="input flex1 sm-input" placeholder="英文/数字，回车发送" autocomplete="off" />
+                    <button id="mvSend" class="btn ghost sm">发送</button>
+                  </div>
+                  <div class="ms-tip">中文没法用 `input text` 打字，先用手机输入法；可以「把电脑剪贴板粘到手机」。</div>
+                  <div class="ms-row">
+                    <button id="mvPaste" class="btn ghost sm flex1">电脑剪贴板 → 手机</button>
+                    <button id="mvCopyPath" class="btn ghost sm">取一帧存图</button>
+                  </div>
+                  <div class="ms-title">说明</div>
+                  <div class="ms-tip">
+                    把 APK 拖到画面里会直接安装；滚轮 = 上下滑动。高帧率投屏请用 scrcpy（本机有 scrcpy.exe 时按钮可用）。
+                  </div>
+                  <div id="mvLog" class="ms-log"></div>
+                </aside>
+              </div>
+            </section>
+
+            <!-- ---------- 工具（P2） ---------- -->
+            <section class="pane" id="pane-tools">
+              <div class="tools-grid">
+                <div class="panel">
+                  <div class="panel-title">录屏</div>
+                  <div class="tool-row">
+                    <select id="recTime" class="input sm-input">
+                      <option value="30">30 秒</option>
+                      <option value="60" selected>60 秒</option>
+                      <option value="120">120 秒</option>
+                      <option value="180">180 秒</option>
+                    </select>
+                    <select id="recBitrate" class="input sm-input">
+                      <option value="2000000">2 Mbps</option>
+                      <option value="6000000" selected>6 Mbps</option>
+                      <option value="12000000">12 Mbps</option>
+                    </select>
+                    <select id="recSize" class="input sm-input">
+                      <option value="" selected>原始分辨率</option>
+                      <option value="720x1280">720×1280</option>
+                      <option value="540x960">540×960</option>
+                    </select>
+                  </div>
+                  <div class="tool-row">
+                    <button id="recStart" class="btn primary sm">开始录屏</button>
+                    <button id="recStop" class="btn ghost sm" disabled>停止并保存</button>
+                    <span id="recStat" class="dim">未开始</span>
+                  </div>
+                  <div id="recOut" class="tool-out"></div>
+                  <div class="tool-tip">录屏上限 180 秒（系统限制），停止后会拉到「下载\ADB手机管家-录屏」。</div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-title">Monkey 压测</div>
+                  <div class="tool-row">
+                    <input id="mkPkg" class="input flex1 sm-input" placeholder="包名（留空 = 全设备随机）" autocomplete="off" />
+                  </div>
+                  <div class="tool-row">
+                    <input id="mkEvents" class="input sm-input" value="500" title="事件数" />
+                    <input id="mkThrottle" class="input sm-input" value="200" title="每个事件间隔 ms" />
+                    <input id="mkSeed" class="input sm-input" placeholder="种子(空=随机)" />
+                  </div>
+                  <div class="tool-row">
+                    <button id="mkRun" class="btn primary sm">开始压测</button>
+                    <button id="mkStop" class="btn ghost sm">停止</button>
+                    <span id="mkStat" class="dim">未开始</span>
+                  </div>
+                  <div id="mkOut" class="tool-out"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-title">UI 层级 / 坐标拾取</div>
+                  <div class="tool-row">
+                    <button id="uiDump" class="btn primary sm">抓取当前界面</button>
+                    <button id="uiCopy" class="btn ghost sm">复制 XML</button>
+                    <span id="uiStat" class="dim">未抓取</span>
+                  </div>
+                  <div id="uiList" class="ui-list">
+                    <div class="empty-mini">抓取后点节点可直接点它（生成 input tap）</div>
+                  </div>
+                  <div id="uiCmd" class="mono tool-out"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-title">存储 Top</div>
+                  <div class="tool-row">
+                    <input id="stDir" class="input flex1 sm-input" value="/sdcard" />
+                    <button id="stScan" class="btn primary sm">扫描</button>
+                  </div>
+                  <div id="stOut" class="tool-out"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-title">电池详情</div>
+                  <div class="tool-row">
+                    <button id="btReload" class="btn ghost sm">刷新</button>
+                    <span id="btStat" class="dim"></span>
+                  </div>
+                  <div id="btOut" class="kv compact"></div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-title">快捷开关</div>
+                  <div id="tgGrid" class="tg-grid"></div>
+                  <div class="tool-row">
+                    <span class="dim">屏幕超时</span>
+                    <select id="tgTimeout" class="input sm-input">
+                      <option value="30000">30 秒</option>
+                      <option value="60000">1 分钟</option>
+                      <option value="300000">5 分钟</option>
+                      <option value="1800000">30 分钟</option>
+                    </select>
+                    <button id="tgTimeoutSet" class="btn ghost sm">应用</button>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-title">报告导出</div>
+                  <div class="tool-row">
+                    <button id="rpHtml" class="btn primary sm">生成 HTML 报告</button>
+                    <button id="rpCsv" class="btn ghost sm">导出应用清单 CSV</button>
+                  </div>
+                  <div id="rpOut" class="tool-out"></div>
+                  <div class="tool-tip">HTML 报告含设备信息、应用清单、崩溃/ANR、环境明细，可直接发给同事。</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ---------- 终端 ---------- -->
+            <section class="pane" id="pane-term">
+              <div class="toolbar wrap">
+                <span class="dim">常用：</span>
+                <button class="btn chip" data-cmd="getprop ro.product.model">型号</button>
+                <button class="btn chip" data-cmd="dumpsys battery | grep -E 'level|temperature'">电量</button>
+                <button class="btn chip" data-cmd="pm list packages -3">三方包列表</button>
+                <button class="btn chip" data-cmd="wm size">分辨率</button>
+                <button class="btn chip" data-cmd="dumpsys activity activities | grep mResumedActivity">前台界面</button>
+                <button class="btn chip" data-cmd="df -h /data">存储</button>
+              </div>
+              <div class="term-out" id="termOut"></div>
+              <div class="term-input-row">
+                <span class="prompt">$</span>
+                <input id="termInput" class="input flex1" placeholder="输入 shell 命令，回车执行（如 ls /sdcard）" autocomplete="off" />
+                <button id="btnTermRun" class="btn primary">执行</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- 应用详情抽屉 -->
+    <div id="drawerMask" class="drawer-mask hidden"></div>
+    <aside id="appDrawer" class="drawer hidden" aria-hidden="true">
+      <div class="drawer-head">
+        <div class="drawer-head-main">
+          <div class="drawer-title" id="drawerPkg">—</div>
+          <div class="drawer-sub" id="drawerSub"></div>
+        </div>
+        <button id="drawerClose" class="btn icon" title="关闭（Esc）">×</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+      <div class="drawer-foot" id="drawerFoot"></div>
+    </aside>
+
+    <!-- 通用抽屉：设置 / 诊断 / 命令日志 / 连接历史 -->
+    <div id="utilMask" class="drawer-mask hidden"></div>
+    <aside id="utilDrawer" class="drawer hidden" aria-hidden="true">
+      <div class="drawer-head">
+        <div class="drawer-head-main">
+          <div class="drawer-title" id="utilTitle">工具</div>
+          <div class="drawer-sub" id="utilSub"></div>
+        </div>
+        <button id="utilClose" class="btn icon" title="关闭（Esc）">×</button>
+      </div>
+      <div class="drawer-body" id="utilBody"></div>
+      <div class="drawer-foot" id="utilFoot"></div>
+    </aside>
+
+    <!-- 拖拽 APK 提示 -->
+    <div id="dropHint" class="drop-hint hidden">
+      <div class="drop-hint-card">
+        <div class="drop-hint-title" id="dropHintTitle">松开鼠标即可安装</div>
+        <div class="drop-hint-sub" id="dropHintSub">拖到左侧「已连接设备」里的目标手机上</div>
+      </div>
+    </div>
+
+    <div id="toasts" class="toasts"></div>
+    <script src="app.js"></script>
+  </body>
+</html>

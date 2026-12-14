@@ -1,0 +1,21 @@
+# 依赖
+node_modules/
+
+# 打包产物（保留在本地，不入库）
+dist/
+out/
+release/
+
+# 日志与临时文件
+*.log
+*.tmp
+so.txt
+se.txt
+*.local
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

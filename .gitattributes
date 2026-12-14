@@ -1,0 +1,11 @@
+# 统一按 LF 入库，Windows 批处理保持 CRLF
+* text=auto eol=lf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# 二进制随包资源
+*.exe binary
+*.dll binary
+*.png binary
+*.ico binary
+*.jpg binary
