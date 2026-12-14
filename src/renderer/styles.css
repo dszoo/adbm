@@ -819,22 +819,12 @@ select.input {
 }
 
 /* ============================================================ 概览 */
-/* 概览铺满整个内容区：面板高度撑到底，不在下方留空白 */
-#pane-overview.active {
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-}
+/* 面板按内容高度排，不拉满整屏：内容少时下方就留白 */
 .overview-grid {
   display: grid;
   grid-template-columns: 1.25fr 1fr;
   gap: 14px;
-  align-items: stretch;
-  flex: 1 0 auto;
-  min-height: 0;
-}
-.overview-grid > .panel {
-  min-height: 0;
+  align-items: start;
 }
 .panel {
   background: var(--panel);
