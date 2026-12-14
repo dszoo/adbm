@@ -859,6 +859,41 @@ async function runFsCheck() {
       )
     )
 
+    // 9c) 应用行右键：与「⋯」同一份管理菜单（右键事件也能开出菜单）
+    const rowMenu = await exec(
+      `(function(){
+        const row = document.querySelector('#appList .app-row')
+        if (!row) return { err: 'no-row' }
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 320, clientY: 260 }))
+        const menu = document.querySelector('.ctx-menu')
+        const items = menu ? Array.from(menu.querySelectorAll('button')).map((b) => b.textContent) : []
+        hideMenu()
+        const more = row.querySelector('.app-acts button[data-a="more"]')
+        let itemsMore = []
+        if (more) {
+          more.click()
+          const m2 = document.querySelector('.ctx-menu')
+          itemsMore = m2 ? Array.from(m2.querySelectorAll('button')).map((b) => b.textContent) : []
+          hideMenu()
+        }
+        return { items, itemsMore, same: items.join('|') === itemsMore.join('|') }
+      })()`
+    )
+    say('APP_ROW_MENU', rowMenu)
+    say(
+      'APP_ROW_MENU_OK',
+      !!(
+        rowMenu &&
+        rowMenu.items.includes('跟踪性能（跳到性能页）') &&
+        rowMenu.items.includes('跟踪日志（跳到 Logcat）') &&
+        rowMenu.items.includes('导出 APK') &&
+        rowMenu.items.includes('复制包名') &&
+        rowMenu.items.includes('卸载') &&
+        rowMenu.items.includes('清除数据') &&
+        rowMenu.same
+      )
+    )
+
     // 10) 手机文件预览：副标题不能是 HTML，正文里得有 img
     await exec(
       `previewRemote({ name: ${JSON.stringify(renamed)}, path: ${JSON.stringify(remoteDir + '/' + renamed)} })`

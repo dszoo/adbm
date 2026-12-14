@@ -1343,24 +1343,22 @@ function renderApps() {
 
   $$('#appList .app-row').forEach((row) => {
     const pkg = row.dataset.pkg
-    row.title = state.batch.on ? '点击选中/取消' : '点击查看详情'
+    row.title = state.batch.on ? '点击选中/取消' : '点击查看详情 · 右键管理'
     row.addEventListener('click', (e) => {
       if (e.target.closest('.app-acts')) return
       if (state.batch.on) return batchPick(pkg, row)
       openAppDetail(pkg)
     })
+    // 右键 = 同一个管理菜单（「⋯」和右键共用一份，省得两边漏改）
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      appRowMenu(e, pkg)
+    })
     row.querySelectorAll('.app-acts button').forEach((b) => {
       b.addEventListener('click', (e) => {
         const a = b.dataset.a
         if (a === 'more') {
-          showMenu(e, [
-            { label: '跟踪性能（跳到性能页）', onClick: () => appTrackFrom(pkg) },
-            { label: '跟踪日志（跳到 Logcat）', onClick: () => appLogFrom(pkg) },
-            { label: '导出 APK', onClick: () => exportApk(pkg) },
-            { label: '复制包名', onClick: () => copyText(pkg) },
-            { label: '卸载', danger: true, onClick: () => appAct(pkg, 'uninstall', '卸载') },
-            { label: '清除数据', danger: true, onClick: () => appAct(pkg, 'clear', '清除数据') }
-          ])
+          appRowMenu(e, pkg)
           return
         }
         const names = { launch: '启动', forceStop: '强停', disable: '禁用', enable: '启用' }
@@ -1368,6 +1366,22 @@ function renderApps() {
       })
     })
   })
+}
+
+/** 单行应用的管理菜单：行尾「⋯」按钮与行右键都走这里 */
+function appRowMenu(evt, pkg) {
+  if (!pkg) return
+  showMenu(evt, [
+    { label: '查看详情', onClick: () => openAppDetail(pkg) },
+    { label: '启动', onClick: () => appAct(pkg, 'launch', '启动') },
+    { label: '强停', onClick: () => appAct(pkg, 'forceStop', '强停') },
+    { label: '跟踪性能（跳到性能页）', onClick: () => appTrackFrom(pkg) },
+    { label: '跟踪日志（跳到 Logcat）', onClick: () => appLogFrom(pkg) },
+    { label: '导出 APK', onClick: () => exportApk(pkg) },
+    { label: '复制包名', onClick: () => copyText(pkg) },
+    { label: '卸载', danger: true, onClick: () => appAct(pkg, 'uninstall', '卸载') },
+    { label: '清除数据', danger: true, onClick: () => appAct(pkg, 'clear', '清除数据') }
+  ])
 }
 
 // ------------------------------------------------------------ 批量选择
