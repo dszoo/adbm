@@ -4138,7 +4138,7 @@ function renderEmus() {
           <div class="dname">${esc(a.display || a.name)}${tagLine ? `<span class="emu-tag">${tagLine}</span>` : ''}</div>
           <div class="dserial">${esc(a.name)}${meta ? ' · ' + esc(meta) : ''}</div>
         </div>
-        <span class="dstate ${a.running ? 'st-device' : 'st-offline'}">${a.running ? '运行中' : '未启动'}</span>
+        <span class="dstate ${a.running ? 'st-device' : 'st-idle'}">${a.running ? '运行中' : '未启动'}</span>
         <span class="emu-serial">${a.serial ? esc(a.serial) : ''}</span>
         <button class="btn ${a.running ? 'ghost' : 'primary'} sm" data-act="toggle">${a.running ? '停止' : '启动'}</button>
       </div>`

@@ -556,6 +556,11 @@ select.input {
   color: #ffa3a3;
   background: rgba(255, 95, 95, 0.13);
 }
+/* 模拟器页的「未启动」是正常状态，用中性灰，别跟离线一个颜色 */
+.dstate.st-idle {
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.06);
+}
 .dev-item .dkind {
   font-size: 9.5px;
   color: var(--dim2);
