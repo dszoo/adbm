@@ -231,7 +231,7 @@ function renderAdb(v) {
   const el = $('#adbState')
   if (!v || !v.path) {
     el.className = 'adb-state err'
-    el.textContent = '未找到 adb —— 点「选择 adb」指定 adb.exe'
+    el.textContent = '未找到 adb —— 到「设置」里指定 adb.exe'
     el.title = ''
     return
   }
@@ -666,6 +666,20 @@ function openSettings() {
       </div>
     </div>
     <div class="drawer-sec">
+      <div class="drawer-sec-title">adb</div>
+      <div class="set-row">
+        <div>
+          <div class="set-name">当前使用的 adb</div>
+          <div class="set-desc" id="setAdbPath">—</div>
+        </div>
+        <div class="set-acts">
+          <button class="btn ghost tiny" id="setAdbPick">选择…</button>
+          <button class="btn ghost tiny" id="setAdbReset">自动</button>
+          <button class="btn ghost tiny" id="setAdbRestart">重启服务</button>
+        </div>
+      </div>
+    </div>
+    <div class="drawer-sec">
       <div class="drawer-sec-title">配置文件</div>
       <div class="set-row">
         <div>
@@ -677,9 +691,89 @@ function openSettings() {
           <button class="btn ghost tiny" id="setCfgReset">恢复默认</button>
         </div>
       </div>
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">关于</div>
+      <div class="set-row">
+        <div>
+          <div class="set-name">当前版本 <span class="mono" id="setVer">—</span></div>
+          <div class="set-desc" id="setUpdateMsg">从 GitHub 的 release 检查有没有新版</div>
+        </div>
+        <div class="set-acts">
+          <button class="btn ghost tiny" id="setCheckUpdate">检查更新</button>
+          <button class="btn ghost tiny hidden" id="setOpenRelease">打开发布页</button>
+        </div>
+      </div>
     </div>`
   openUtil('设置', '只影响本机，随时可改', body, '<button class="btn ghost" id="utilFootClose">关闭</button>')
   $('#setCfgPath').textContent = state.configFile || '—'
+
+  // adb：显示来源与路径，选择 / 复位 / 重启都在这里（侧栏那两个按钮已经移除）
+  const adbText = () => {
+    const v = state.adbVersion || {}
+    if (!v.path) return '未找到 adb，点「选择…」指定一个 adb.exe'
+    return `${v.clientVersion || ''}${v.sourceText ? ' · ' + v.sourceText : ''} · ${v.path}`
+  }
+  $('#setAdbPath').textContent = adbText()
+  $('#setAdbPick').addEventListener('click', async () => {
+    const r = await api.adb.pickPath()
+    if (!r.ok) return toast('设置失败：' + r.error, 'error')
+    if (r.data.canceled) return
+    renderAdb(r.data.version)
+    $('#setAdbPath').textContent = adbText()
+    toast('adb 已切换：' + r.data.path, 'success')
+  })
+  $('#setAdbReset').addEventListener('click', async () => {
+    const r = await api.adb.resetPath()
+    if (!r.ok) return toast('复位失败：' + r.error, 'error')
+    renderAdb(r.data.version)
+    $('#setAdbPath').textContent = adbText()
+    toast('已改回自动查找 adb')
+  })
+  $('#setAdbRestart').addEventListener('click', async () => {
+    const btn = $('#setAdbRestart')
+    btn.disabled = true
+    toast('正在重启 adb 服务…')
+    const r = await api.adb.restart()
+    btn.disabled = false
+    if (!r.ok) return toast('重启失败：' + r.error, 'error')
+    renderAdb(r.data)
+    $('#setAdbPath').textContent = adbText()
+    toast('adb 服务已重启', 'success')
+    const list = await api.devices.list()
+    if (list.ok) onDevices(list.data)
+  })
+
+  // 关于 / 检查更新：读当前版本，点按钮才联网查 GitHub release
+  let updateUrl = ''
+  api.app.version().then((r) => {
+    if (r.ok) $('#setVer').textContent = 'v' + r.data.version
+  })
+  $('#setCheckUpdate').addEventListener('click', async () => {
+    const btn = $('#setCheckUpdate')
+    const msg = $('#setUpdateMsg')
+    btn.disabled = true
+    msg.textContent = '正在检查…'
+    const r = await api.app.checkUpdate()
+    btn.disabled = false
+    if (!r.ok) {
+      msg.textContent = '检查失败：' + r.error
+      return
+    }
+    const d = r.data
+    updateUrl = d.url || ''
+    if (d.hasUpdate) {
+      const date = d.publishedAt ? new Date(d.publishedAt).toLocaleDateString('zh-CN') : ''
+      msg.innerHTML = `发现新版 <b>v${esc(d.latest)}</b>（当前 v${esc(d.current)}）${date ? ' · ' + date : ''}`
+      $('#setOpenRelease').classList.remove('hidden')
+    } else {
+      msg.textContent = `已是最新版本（v${d.current}）`
+      $('#setOpenRelease').classList.add('hidden')
+    }
+  })
+  $('#setOpenRelease').addEventListener('click', () => {
+    if (updateUrl) api.misc.openExternal(updateUrl)
+  })
 
   $('#setAutoReconnect').addEventListener('change', (e) => {
     setSetting('autoReconnect', e.target.checked)
@@ -3905,12 +3999,45 @@ const mirror = {
   fps: 0,
   fpsAt: 0,
   size: null,
-  serial: ''
+  serial: '',
+  last: '未开始'
 }
 
 function setMirrorStat(t) {
+  mirror.last = t
   const el = $('#mvStat')
   if (el) el.textContent = t
+}
+
+// scrcpy 投屏时的状态：帧率 / 分辨率由主进程从 scrcpy 的输出里解析后推过来
+const scStats = { pid: 0, fps: 0, w: 0, h: 0 }
+
+function scStatText() {
+  const bits = ['scrcpy 投屏']
+  // scrcpy 只在画面变化时才出帧，静止时它报 0 fps，这里显示「静止」别当故障
+  if (scStats.fps > 0) bits.push(scStats.fps.toFixed(1) + ' 帧/秒')
+  else if (scStats.pid) bits.push('静止')
+  if (scStats.w && scStats.h) bits.push(scStats.w + '×' + scStats.h)
+  return bits.join(' · ')
+}
+
+/** 状态标签：scrcpy 在跑就显示帧率，截图流在跑由 mirrorTick 自己写，都没跑就回到上次的文案 */
+function refreshMirrorStat() {
+  if (mirror.on) return
+  if (scEmbed.pid) {
+    setMirrorStat(scStatText())
+    return
+  }
+  setMirrorStat(mirror.last || '未开始')
+}
+
+/** 「开始投屏」「停止」跟着实际状态走：截图流或 scrcpy 任一在跑，开始就禁用、停止就可用 */
+function mirrorUiSync() {
+  const a = $('#mvStart')
+  const b = $('#mvStop')
+  const busy = mirror.on || !!scEmbed.pid
+  if (a) a.disabled = busy
+  if (b) b.disabled = !busy
 }
 
 function mirrorLog(t) {
@@ -3952,8 +4079,7 @@ async function mirrorStart() {
   mirror.frames = 0
   mirror.fpsAt = performance.now()
   mirror.serial = d.serial
-  $('#mvStart').disabled = true
-  $('#mvStop').disabled = false
+  mirrorUiSync()
   applyMirrorScale()
   try {
     const s = await api.mirror.size(d.serial)
@@ -3971,12 +4097,11 @@ function mirrorStop(reason) {
   mirror.on = false
   if (mirror.timer) clearTimeout(mirror.timer)
   mirror.timer = null
-  const b1 = $('#mvStart')
-  const b2 = $('#mvStop')
-  if (b1) b1.disabled = false
-  if (b2) b2.disabled = true
+  mirrorUiSync()
   setMirrorStat('已停止' + (reason ? ' · ' + reason : ''))
   if (reason) mirrorLog('停止：' + reason)
+  // scrcpy 可能还在投，别把它抢掉
+  if (scEmbed.pid) refreshMirrorStat()
 }
 
 async function mirrorTick() {
@@ -3988,6 +4113,11 @@ async function mirrorTick() {
     mirror.busy = true
     try {
       const r = await api.mirror.frame(serial)
+      // 取帧是异步的：这中间用户可能已经点了停止，晚到的结果不许再改状态标签
+      if (!mirror.on) {
+        mirror.busy = false
+        return
+      }
       if (!r.ok) {
         mirror.fail++
         setMirrorStat('取帧失败：' + r.error)
@@ -4041,7 +4171,25 @@ function mirrorPoint(ev) {
 
 function bindMirror() {
   $('#mvStart').addEventListener('click', mirrorStart)
-  $('#mvStop').addEventListener('click', () => mirrorStop('手动停止'))
+  $('#mvStop').addEventListener('click', async () => {
+    // 同一个「停止」管两种投屏：scrcpy 在跑就先停 scrcpy
+    if (scEmbed.pid) {
+      await api.scrcpy.stop()
+      scEmbedStop()
+      mirrorLog('停止 scrcpy 投屏')
+      return
+    }
+    mirrorStop('手动停止')
+  })
+  api.scrcpy.onStats((s) => {
+    scStats.pid = s && s.pid ? s.pid : 0
+    scStats.fps = (s && Number(s.fps)) || 0
+    scStats.w = (s && Number(s.w)) || 0
+    scStats.h = (s && Number(s.h)) || 0
+    // scrcpy 自己退了（手机上点退出、拔线等）：把嵌入态一起收掉
+    if (!scStats.pid && scEmbed.pid) scEmbedStop()
+    else refreshMirrorStat()
+  })
   $('#mvInterval').addEventListener('change', () => {
     if (mirror.on) mirrorLog('帧间隔改为 ' + $('#mvInterval').value + 'ms')
   })
@@ -4451,7 +4599,8 @@ function scBind() {
 
 function mirrorOnShow() {
   applyMirrorScale()
-  if (!mirror.on && state.current) setMirrorStat('未开始')
+  mirrorUiSync()
+  refreshMirrorStat()
   // 切回来时刷新一下图标状态（可能在抽屉里刚下载/指定过）
   scrcpySync()
   scEmbedNudge()
@@ -4501,6 +4650,8 @@ async function scEmbedStart(pid) {
   scEmbed.shown = false
   scEmbed.ticks = 0
   if (scEmbed.timer) clearInterval(scEmbed.timer)
+  mirrorUiSync()
+  refreshMirrorStat()
   const rect = scEmbedStage()
   if (!rect) return false
   const r = await api.scrcpy.embed({ rect })
@@ -4528,7 +4679,13 @@ function scEmbedStop() {
   scEmbed.timer = null
   scEmbed.pid = 0
   scEmbed.shown = false
+  scStats.pid = 0
+  scStats.fps = 0
+  scStats.w = 0
+  scStats.h = 0
   api.scrcpy.embedHide()
+  mirrorUiSync()
+  if (!mirror.on) setMirrorStat('未开始')
 }
 
 // ============================================================ P2 工具（录屏 / 压测 / UI / 存储 / 电池 / 开关 / 报告）
@@ -5362,30 +5519,7 @@ function bindUI() {
     toast(e.target.checked ? '启动时将自动重连已保存设备' : '已关闭启动自动重连')
   })
 
-  $('#btnRestartAdb').addEventListener('click', async () => {
-    const btn = $('#btnRestartAdb')
-    btn.disabled = true
-    toast('正在重启 adb 服务…')
-    const r = await api.adb.restart()
-    btn.disabled = false
-    if (r.ok) {
-      renderAdb(r.data)
-      toast('adb 服务已重启', 'success')
-      const list = await api.devices.list()
-      if (list.ok) onDevices(list.data)
-    } else {
-      toast('重启失败：' + r.error, 'error')
-    }
-  })
-
-  $('#btnPickAdb').addEventListener('click', async () => {
-    const r = await api.adb.pickPath()
-    if (!r.ok) return toast('设置失败：' + r.error, 'error')
-    if (r.data.canceled) return
-    renderAdb(r.data.version)
-    toast('adb 已切换：' + r.data.path, 'success')
-  })
-
+  // adb 的重启 / 选择都挪到设置面板里去了，侧栏不再放这两个按钮
   $$('#tabs .tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)))
 
   // 概览快捷操作
@@ -5715,6 +5849,10 @@ async function boot() {
   $('#perfInterval').value = String(state.perf.interval)
 
   renderAdb(r.data.version)
+  // 标题下的版本号跟 package.json 走，别再写死在 HTML 里
+  api.app.version().then((v) => {
+    if (v.ok && $('#brandSub')) $('#brandSub').textContent = 'v' + v.data.version + ' · 模拟器 · 投屏'
+  })
   renderSaved()
   startLatencyPoll()
   const list = await api.devices.list()

@@ -10,6 +10,7 @@ const transfer = require('./transfer')
 const emulator = require('./emulator')
 const scrcpy = require('./scrcpy')
 const scrcpyWin = require('./scrcpyWin')
+const update = require('./update')
 
 function ok(data) {
   return { ok: true, data }
@@ -40,6 +41,10 @@ function register(win) {
   transfer.init((list) => {
     if (win && !win.isDestroyed()) win.webContents.send('xf:update', list)
   })
+  // scrcpy 的实时帧率 / 分辨率，推给投屏页的状态标签
+  scrcpy.setStatsHandler((s) => {
+    if (win && !win.isDestroyed()) win.webContents.send('scrcpy:stats', s)
+  })
 
   // ---------------------------------------------------------- 基础
   handle('app:init', async () => {
@@ -52,6 +57,20 @@ function register(win) {
       settings: store.get().settings,
       configFile: store.getFile()
     }
+  })
+
+  handle('app:version', async () => ({
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    repo: update.REPO
+  }))
+  // 检查 GitHub release：返回当前/最新版本、是否有更新、下载页与更新说明
+  handle('app:checkUpdate', async () => update.check())
+  handle('shell:openExternal', async (_e, url) => {
+    const u = String(url || '')
+    if (!/^https?:\/\//i.test(u)) throw new Error('只允许打开 http/https 链接')
+    await shell.openExternal(u)
+    return true
   })
 
   handle('adb:restart', async () => {

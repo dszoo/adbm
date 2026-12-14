@@ -243,10 +243,31 @@ function buildArgs(serial, cfg) {
   }
   // 标题固定，便于嵌入时按窗口标题兜底定位（正常走 pid）
   args.push('--window-title=ADB手机管家 · scrcpy')
+  // 每秒往 stdout 打一行 FPS: xx.x，界面拿它显示实时帧率
+  args.push('--print-fps')
   return args
 }
 
 let current = { pid: 0, serial: '', path: '', args: [] }
+
+// scrcpy 自己不打界面数据，靠读它的输出：`--print-fps` 每秒一行 FPS，纹理尺寸给出分辨率
+let stats = { pid: 0, fps: 0, w: 0, h: 0 }
+let statsCb = null
+
+function setStatsHandler(fn) {
+  statsCb = fn
+}
+
+function emitStats(patch) {
+  stats = { ...stats, ...patch }
+  if (typeof statsCb === 'function') {
+    try {
+      statsCb({ ...stats })
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 /** 最近一次拉起的 scrcpy（嵌入/结束用）：进程已经退出就返回 null */
 function running() {
@@ -275,6 +296,7 @@ function stop() {
     /* 已经退出了 */
   }
   current = { pid: 0, serial: '', path: '', args: [] }
+  emitStats({ pid: 0, fps: 0, w: 0, h: 0 })
   return true
 }
 
@@ -326,25 +348,58 @@ function launch(serial, patch = {}) {
     // 退出由 before-quit 里的 stop() 负责，不会留孤儿进程。
     detached: false,
     windowsHide: true, // 关键：scrcpy.exe 是控制台程序，不隐藏就会先闪一个命令行窗口
-    stdio: ['ignore', out, out],
+    stdio: ['ignore', 'pipe', 'pipe'],
     env
   })
   child.unref()
-  // 进程退出后把日志句柄关掉，免得每次启动都漏一个 fd
-  if (typeof out === 'number') {
+
+  // 输出：一份写进日志，一份就地解析（帧率 / 分辨率）
+  let tail = ''
+  const onData = (chunk) => {
     try {
-      child.on('exit', () => {
-        try {
-          fs.closeSync(out)
-        } catch {
-          /* ignore */
-        }
-      })
+      if (typeof out === 'number') fs.writeSync(out, chunk)
     } catch {
       /* ignore */
     }
+    tail += chunk.toString('utf8')
+    const lines = tail.split(/\r?\n/)
+    tail = lines.pop() || ''
+    if (tail.length > 4096) tail = tail.slice(-4096)
+    let fps = -1
+    let w = 0
+    let h = 0
+    for (const line of lines) {
+      // scrcpy 每秒打一行「INFO: 60 fps」/「INFO: 12 fps (+1 frames skipped)」
+      const mf = /([\d.]+)\s+fps/i.exec(line)
+      if (mf) fps = Number(mf[1]) || 0
+      const mt = /Texture[^:]*:\s*(\d+)x(\d+)/.exec(line)
+      if (mt) {
+        w = Number(mt[1]) || 0
+        h = Number(mt[2]) || 0
+      }
+    }
+    if (fps >= 0 || (w && h)) {
+      emitStats({ pid: child.pid, fps: fps >= 0 ? fps : stats.fps, w: w || stats.w, h: h || stats.h })
+    }
   }
+  child.stdout.on('data', onData)
+  child.stderr.on('data', onData)
+
+  const cleanup = () => {
+    if (typeof out === 'number') {
+      try {
+        fs.closeSync(out)
+      } catch {
+        /* ignore */
+      }
+    }
+    if (stats.pid === child.pid) emitStats({ pid: 0, fps: 0, w: 0, h: 0 })
+  }
+  child.on('exit', cleanup)
+  child.on('error', cleanup)
+
   current = { pid: child.pid, serial, path: r.path, args }
+  emitStats({ pid: child.pid, fps: 0, w: 0, h: 0 })
   return { pid: child.pid, args, path: r.path, version: r.version, dirAdb: r.dirAdb }
 }
 
@@ -566,6 +621,8 @@ module.exports = {
   cancel,
   removeDownloaded,
   onProgress,
+  setStatsHandler,
+  stats: () => ({ ...stats }),
   rootDir,
   OPT_DEFAULTS
 }

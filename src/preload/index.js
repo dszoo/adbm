@@ -160,6 +160,7 @@ contextBridge.exposeInMainWorld('api', {
     remove: () => invoke('scrcpy:remove'),
     saveOpts: (patch) => invoke('scrcpy:saveOpts', patch),
     onProgress: (cb) => on('scrcpy:progress', cb),
+    onStats: (cb) => on('scrcpy:stats', cb),
     stop: () => invoke('scrcpy:stop'),
     running: () => invoke('scrcpy:running'),
     embed: (payload) => invoke('scrcpy:embed', payload),
@@ -233,7 +234,13 @@ contextBridge.exposeInMainWorld('api', {
   misc: {
     openPath: (p) => invoke('shell:openPath', p),
     showItem: (p) => invoke('shell:showItem', p),
+    openExternal: (url) => invoke('shell:openExternal', url),
     saveText: (payload) => invoke('file:saveText', payload),
     onNotify: (cb) => on('notify', cb)
+  },
+
+  app: {
+    version: () => invoke('app:version'),
+    checkUpdate: () => invoke('app:checkUpdate')
   }
 })
