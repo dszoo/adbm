@@ -229,20 +229,25 @@ function setWifiCollapsed(v, save) {
   if (save) {
     wifiUserChosen = true
     try {
-      localStorage.setItem('ui.wifiCollapsed.v2', v ? '1' : '0')
+      localStorage.setItem(WIFI_FOLD_KEY, v ? '1' : '0')
     } catch {
       /* ignore */
     }
   }
 }
 
-// 默认折叠；但一台设备都没有时展开（这时候面板才是唯一的入口）
+// 默认折叠；「一台可用设备都没有」才展开（这时候面板是唯一入口）。
+// 这一步只在拿到第一份设备快照后判一次：否则启动时还没读到设备就先展开，之后又不会自动收回去。
 let wifiUserChosen = false
+let wifiAutoDecided = false
+const WIFI_FOLD_KEY = 'ui.wifiCollapsed.v3'
 
 function initWifiCard() {
   let stored = null
   try {
-    stored = localStorage.getItem('ui.wifiCollapsed.v2')
+    stored = localStorage.getItem(WIFI_FOLD_KEY)
+    // 旧键里可能残留自检脚本写进去的「展开」，直接丢掉，按默认折叠走
+    localStorage.removeItem('ui.wifiCollapsed.v2')
   } catch {
     /* ignore */
   }
@@ -250,7 +255,7 @@ function initWifiCard() {
     wifiUserChosen = true
     setWifiCollapsed(stored === '1', false)
   } else {
-    setWifiCollapsed(state.devices.length > 0, false)
+    setWifiCollapsed(true, false)
   }
   const head = $('#wifiToggle')
   if (!head) return
@@ -385,8 +390,6 @@ function renderDevices() {
   $('#devCount').title = `共 ${state.devices.length} 台：${onlineN} 台可用${
     ghosts.length ? `，${ghosts.length} 台离线已隐藏` : ''
   }`
-  // 用户没手动折叠过时：有可用设备就折叠着（省地方），一台都没有就展开（面板是唯一入口）
-  if (!wifiUserChosen) setWifiCollapsed(onlineN > 0, false)
 
   // 隐藏的离线条目：底下留一行说明，可一键清理
   const ghostBox = $('#devGhost')
@@ -459,6 +462,11 @@ function renderDevices() {
 
 function onDevices(devices) {
   state.devices = devices || []
+  // 没手动折过的话，按第一份真实设备快照定一次：有可用设备 → 折叠；一台都没有 → 展开
+  if (!wifiUserChosen && !wifiAutoDecided) {
+    wifiAutoDecided = true
+    setWifiCollapsed(state.devices.some((d) => d.state === 'device'), false)
+  }
   renderDevices()
   renderSaved()
 

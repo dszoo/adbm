@@ -530,13 +530,14 @@ async function runSmoke() {
       const out = {
         collapsed: card.classList.contains('collapsed'),
         bodyHidden: getComputedStyle(body).display === 'none',
-        chip: document.querySelector('#wifiState').textContent,
-        saved: localStorage.getItem('ui.wifiCollapsed')
+        saved: localStorage.getItem('ui.wifiCollapsed.v3')
       }
       document.querySelector('#wifiToggle').click()
       await wait(150)
       out.reopened = !card.classList.contains('collapsed')
-      out.savedAfterOpen = localStorage.getItem('ui.wifiCollapsed')
+      out.savedAfterOpen = localStorage.getItem('ui.wifiCollapsed.v3')
+      // 自检不留痕：清掉折叠偏好，下次启动还是「默认折叠」
+      localStorage.removeItem('ui.wifiCollapsed.v3')
       return out
     })()`
   )
@@ -544,7 +545,7 @@ async function runSmoke() {
   await exec("setWifiCollapsed(true, true)")
   await sleep(250)
   await shot('1b-wifi-folded')
-  await exec("setWifiCollapsed(false, true)")
+  await exec("setWifiCollapsed(false, false)")
   // 中文名 / 图标（系统应用里挑个小包，只读关键段）
   await exec(
     "state.appFilter='system'; $$('#appFilter button').forEach(b=>b.classList.toggle('active', b.dataset.f==='system')); renderApps()"
