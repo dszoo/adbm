@@ -12,6 +12,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * 录屏 / Monkey 压测 / UI 层级拾取 / 存储 Top / 电池详情 / 快捷开关 / 一键测试报告
 
+![Uploading image.png…]()
 
 
 ***
