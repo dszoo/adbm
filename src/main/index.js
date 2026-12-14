@@ -480,6 +480,18 @@ async function runEmuCheck() {
         "(function(){const el=document.querySelector('#emuList .emu-item:not(.running)');if(!el)return 'no-idle-item';el.querySelector('button[data-act=toggle]').click();return el.dataset.name})()"
       )
       say('EMU_BOOT_CLICK', clicked)
+      await sleep(400)
+      // 先切回模拟器页，拍一张「启动中…」的界面
+      await exec("switchTab('emus')")
+      await sleep(300)
+      const pendShot = await exec(
+        "(function(){const el=document.querySelector('#emuList .emu-item');const b=el.querySelector('button[data-act=toggle]');return {btn:b.textContent.trim(), disabled:b.disabled, state:el.querySelector('.dstate').textContent.trim(), cls:el.querySelector('.dstate').className}})()"
+      )
+      const pendPng = await win.webContents.capturePage()
+      const pendPath = path.join(app.getPath('temp'), 'adbtool-st-emu-pending.png')
+      fs.writeFileSync(pendPath, pendPng.toPNG())
+      say('EMU_BOOT_PENDING', pendShot)
+      say('EMU_BOOT_PENDING_SHOT', pendPath)
       let seen = null
       for (let i = 0; i < 50; i++) {
         await sleep(3000)
@@ -500,6 +512,31 @@ async function runEmuCheck() {
       const p2 = path.join(app.getPath('temp'), 'adbtool-st-emu-mirror.png')
       fs.writeFileSync(p2, shot2.toPNG())
       say('EMU_BOOT_SHOT', p2)
+      // 停止也要有「停止中…」：点一次停止，读按钮状态，再等列表把 pending 解掉
+      await exec("switchTab('emus')")
+      await sleep(600)
+      say(
+        'EMU_STOP_CLICK',
+        await exec(
+          "(function(){const el=document.querySelector('#emuList .emu-item.running');if(!el)return 'no-running-item';el.querySelector('button[data-act=toggle]').click();return el.dataset.name})()"
+        )
+      )
+      await sleep(400)
+      say(
+        'EMU_STOP_PENDING',
+        await exec(
+          "(function(){const el=document.querySelector('#emuList .emu-item');const b=el.querySelector('button[data-act=toggle]');return {btn:b.textContent.trim(), disabled:b.disabled, state:el.querySelector('.dstate').textContent.trim(), cls:el.querySelector('.dstate').className}})()"
+        )
+      )
+      let settled = null
+      for (let i = 0; i < 10; i++) {
+        await sleep(2000)
+        settled = await exec(
+          "(function(){const el=document.querySelector('#emuList .emu-item');const b=el.querySelector('button[data-act=toggle]');return {btn:b.textContent.trim(), disabled:b.disabled, state:el.querySelector('.dstate').textContent.trim(), pending: Object.keys(state.emu.pending).length, running: !!document.querySelector('#emuList .emu-item.running')}})()"
+        )
+        if (!settled.pending) break
+      }
+      say('EMU_STOP_SETTLED', settled)
     }
     const wire = await exec(
       "(function(){const b=document.querySelector('#btnOpenEmus');const c=document.querySelector('#emuList');c.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:600}));const m=document.querySelector('.ctx-menu');return {btn:!!b,items:m?m.querySelectorAll('button').length:0}})()"

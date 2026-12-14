@@ -77,6 +77,8 @@ const state = {
     error: '',
     headless: true,
     autoMirror: '',
+    // 已点了启动/停止、但画面状态还没跟上来的 AVD：name → { act, at }
+    pending: {},
     timer: null
   }
 }
@@ -1439,6 +1441,12 @@ async function batchRun(action) {
   let ok = 0
   let dir = ''
   const fails = []
+  // 批量是逐条串行跑，先把整排按钮锁住，避免中途重复点
+  const barBtns = $$('#batchBar .btn')
+  const opener = $('#batch' + (action === 'enable' ? 'Enable' : action === 'disable' ? 'Disable' : action === 'export' ? 'Export' : 'Uninstall'))
+  barBtns.forEach((b) => (b.disabled = true))
+  if (opener) setBusy(opener, true, label + '中')
+  try {
   for (let i = 0; i < pkgs.length; i++) {
     const pkg = pkgs[i]
     toast(`(${i + 1}/${pkgs.length}) ${label} ${pkg} …`)
@@ -1467,6 +1475,10 @@ async function batchRun(action) {
   state.batch.sel.clear()
   updateBatchInfo()
   await loadApps(true)
+  } finally {
+    if (opener) setBusy(opener, false, opener.dataset.old || label)
+    barBtns.forEach((b) => (b.disabled = false))
+  }
 }
 
 function copyText(t, tip) {
@@ -1611,6 +1623,8 @@ async function fillNames() {
   }
   state.nameFill = { on: true, stop: false, total: list.length, done: 0, cur: '', detail: '' }
   setAppTick()
+  const namesBtn = $('#btnNames')
+  setBusy(namesBtn, true, '补全中')
   let okN = 0
   let badN = 0
   for (const a of list) {
@@ -1632,6 +1646,7 @@ async function fillNames() {
   const stopped = state.nameFill.stop
   const done = state.nameFill.done
   state.nameFill = { on: false, stop: false, total: 0, done: 0, cur: '', detail: '' }
+  setBusy(namesBtn, false, '补全名称')
   renderApps()
   toast(
     `补全名称：成功 ${okN}，失败 ${badN}${stopped ? `，已停止（${done}/${list.length}）` : ''}`,
@@ -2802,6 +2817,9 @@ async function appTrackStart() {
   const pkg = ($('#perfPkg').value || '').trim()
   if (!pkg) return toast('先填要跟踪的包名（应用页右键可复制）', 'error')
   if (state.perf.app.running) return toast('已经在跟踪了，先停止', 'error')
+  const btn = $('#perfAppStart')
+  if (btn.disabled) return
+  setBusy(btn, true, '启动中')
   const pr = await api.perf.appProc(d.serial, pkg)
   if (pr.ok && !pr.data.pid) {
     toast('应用没在运行，已帮你启动', '')
@@ -2809,6 +2827,7 @@ async function appTrackStart() {
     await new Promise((r) => setTimeout(r, 3000))
   }
   const r = await api.perf.gfxReset(d.serial, pkg)
+  setBusy(btn, false, '开始跟踪')
   if (!r.ok) return toast('初始化帧统计失败：' + r.error, 'error')
   state.perf.app = { pkg, running: true, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null, lastAt: Date.now() }
   $('#perfAppStat').textContent = '跟踪中 · ' + pkg
@@ -3043,10 +3062,22 @@ function renderDrawerFoot(pkg) {
     b.addEventListener('click', async () => {
       const act = b.dataset.d
       if (act === 'copy') return copyText(pkg)
-      if (act === 'export') return exportApk(pkg)
-      const names = { launch: '启动', forceStop: '强停', clear: '清除数据', uninstall: '卸载' }
-      await appAct(pkg, act, names[act] || act)
-      if (act === 'uninstall') closeDrawer()
+      const names = { launch: '启动', forceStop: '强停', clear: '清除数据', uninstall: '卸载', export: '导出' }
+      // 导出 APK / 卸载 / 清数据都要等手机回执，先把整个底部工具条锁住，防止重复点
+      const foot = $$('#drawerFoot button')
+      if (foot.some((x) => x.disabled)) return
+      foot.forEach((x) => (x.disabled = true))
+      setBusy(b, true, names[act] || act)
+      try {
+        if (act === 'export') await exportApk(pkg)
+        else {
+          await appAct(pkg, act, names[act] || act)
+          if (act === 'uninstall') closeDrawer()
+        }
+      } finally {
+        setBusy(b, false, names[act] || act)
+        foot.forEach((x) => (x.disabled = false))
+      }
     })
   })
 }
@@ -3393,7 +3424,10 @@ async function runTerm(cmd) {
   const out = $('#termOut')
   out.insertAdjacentHTML('beforeend', `<div class="cmd">$ ${esc(cmd)}</div>`)
   out.scrollTop = out.scrollHeight
+  const termBtn = $('#btnTermRun')
+  if (termBtn) setBusy(termBtn, true, '执行中')
   const r = await api.term.exec(d.serial, cmd)
+  if (termBtn) setBusy(termBtn, false, '执行')
   if (!r.ok) {
     out.insertAdjacentHTML('beforeend', `<div class="err">${esc(r.error)}</div>`)
   } else {
@@ -3565,7 +3599,11 @@ function bindMirror() {
   $('#mvShot').addEventListener('click', async () => {
     const d = requireOnline()
     if (!d) return
+    const btn = $('#mvShot')
+    if (btn.disabled) return
+    setBusy(btn, true, '截图中')
     const r = await api.screen.capture(d.serial)
+    setBusy(btn, false, '截一帧')
     if (!r.ok) return toast('截图失败：' + r.error, 'error')
     toast('已保存：' + r.data.path)
     mirrorLog('截图保存 ' + r.data.path)
@@ -3734,12 +3772,16 @@ function bindTools() {
   $('#recStart').addEventListener('click', async () => {
     const d = requireOnline()
     if (!d) return
+    const starter = $('#recStart')
+    if (starter.disabled) return
+    setBusy(starter, true, '启动中')
     const opts = {
       timeLimit: Number($('#recTime').value),
       bitrate: Number($('#recBitrate').value),
       size: $('#recSize').value || ''
     }
     const r = await api.rec.start(d.serial, opts)
+    setBusy(starter, false, '开始录屏')
     if (!r.ok) return toast('开始录屏失败：' + r.error, 'error')
     $('#recStart').disabled = true
     $('#recStop').disabled = false
@@ -4088,6 +4130,7 @@ async function emuLoad(opts = {}) {
   state.emu.emulatorPath = d.emulatorPath || ''
   state.emu.avdHome = d.avdHome || ''
   state.emu.error = ''
+  emuSettlePending(state.emu.avds)
   renderEmus()
   // 后台启动的那台一旦被 adb 认出，就直接切到投屏页看画面
   if (state.emu.autoMirror) {
@@ -4130,6 +4173,43 @@ function emuKickPoll(rounds = 12) {
   }
 }
 
+// 启动/停止是慢操作：点了先挂 pending，等列表状态真的变了再解除，避免连点
+const EMU_PENDING_TTL = { start: 180000, stop: 30000 }
+
+function emuPending(name) {
+  return state.emu.pending[name]
+}
+
+function emuSetPending(name, act) {
+  state.emu.pending[name] = { act, at: Date.now() }
+  renderEmus()
+  setTimeout(() => {
+    const p = state.emu.pending[name]
+    if (p && p.act === act) {
+      delete state.emu.pending[name]
+      renderEmus()
+    }
+  }, EMU_PENDING_TTL[act] || 60000)
+}
+
+function emuDropPending(name) {
+  if (!state.emu.pending[name]) return
+  delete state.emu.pending[name]
+  renderEmus()
+}
+
+/** 列表里读到新状态后解除 pending：启动要看到 running，停止要看到 !running */
+function emuSettlePending(list) {
+  const left = {}
+  for (const [name, p] of Object.entries(state.emu.pending)) {
+    const a = list.find((x) => x.name === name)
+    if (!a) continue
+    const done = p.act === 'start' ? a.running : !a.running
+    if (!done) left[name] = p
+  }
+  state.emu.pending = left
+}
+
 function renderEmus() {
   const box = $('#emuList')
   if (!box) return
@@ -4160,27 +4240,36 @@ function renderEmus() {
         .join(' · ')
       const api = a.api ? `API ${esc(a.api)}` : esc(a.target || '')
       const tagLine = [api, a.variant ? esc(a.variant) : '', a.playStore ? 'Play 商店' : ''].filter(Boolean).join(' · ')
-      return `<div class="emu-item ${a.running ? 'running' : ''}" data-name="${esc(a.name)}">
+      const pend = emuPending(a.name)
+      const pendAct = pend ? pend.act : ''
+      const stateText = pendAct === 'start' ? '启动中' : pendAct === 'stop' ? '停止中' : a.running ? '运行中' : '未启动'
+      const stateCls = pendAct ? 'st-pending' : a.running ? 'st-device' : 'st-idle'
+      const btnText = pendAct === 'start' ? '启动中…' : pendAct === 'stop' ? '停止中…' : a.running ? '停止' : '启动'
+      const btnCls = a.running || pendAct ? 'ghost' : 'primary'
+      return `<div class="emu-item ${a.running ? 'running' : ''} ${pendAct ? 'pending' : ''}" data-name="${esc(a.name)}">
         <div class="davatar" style="background:${colorFor(a.name)}22;color:${colorFor(a.name)}">${esc(letterOf(a.display || a.name))}</div>
         <div class="emu-main">
           <div class="dname">${esc(a.display || a.name)}${tagLine ? `<span class="emu-tag">${tagLine}</span>` : ''}</div>
           <div class="dserial">${esc(a.name)}${meta ? ' · ' + esc(meta) : ''}</div>
         </div>
-        <span class="dstate ${a.running ? 'st-device' : 'st-idle'}">${a.running ? '运行中' : '未启动'}</span>
+        <span class="dstate ${stateCls}">${pendAct ? '<span class="spinner"></span>' : ''}${stateText}</span>
         <span class="emu-serial">${a.serial ? esc(a.serial) : ''}</span>
-        <button class="btn ${a.running ? 'ghost' : 'primary'} sm" data-act="toggle">${a.running ? '停止' : '启动'}</button>
+        <button class="btn ${btnCls} sm" data-act="toggle"${pendAct ? ' disabled' : ''}>${btnText}</button>
       </div>`
     })
     .join('')
 
   $$('#emuList .emu-item').forEach((el) => {
     const name = el.dataset.name
+    const toggle = el.querySelector('[data-act="toggle"]')
     el.addEventListener('dblclick', () => {
+      if (emuPending(name)) return toast('正在启动/停止，等这次结果出来再点', '')
       const a = emuById(name)
       if (a) emuToggle(a)
     })
-    el.querySelector('[data-act="toggle"]').addEventListener('click', (e) => {
+    toggle.addEventListener('click', (e) => {
       e.stopPropagation()
+      if (emuPending(name)) return
       const a = emuById(name)
       if (a) emuToggle(a)
     })
@@ -4194,7 +4283,10 @@ function renderEmus() {
 }
 
 async function emuPickSdk() {
+  const btn = $('#emuPickSdk')
+  setBusy(btn, true, '读取中')
   const r = await api.emu.pickSdk()
+  setBusy(btn, false, '选择目录')
   if (!r.ok) return toast('选择目录失败：' + r.error, 'error')
   if (r.data.canceled) return
   state.emu.sdk = r.data.sdkPath || ''
@@ -4206,8 +4298,12 @@ async function emuPickSdk() {
 async function emuStart(name, extras) {
   const a = emuById(name)
   const opts = { headless: state.emu.headless, ...(extras || {}) }
+  emuSetPending(name, 'start')
   const r = await api.emu.start(name, opts)
-  if (!r.ok) return toast('启动失败：' + r.error, 'error')
+  if (!r.ok) {
+    emuDropPending(name)
+    return toast('启动失败：' + r.error, 'error')
+  }
   const label = (a && (a.display || a.name)) || name
   if (opts.headless) {
     state.emu.autoMirror = name
@@ -4221,23 +4317,32 @@ async function emuStart(name, extras) {
 
 async function emuStop(name) {
   const a = emuById(name)
+  emuSetPending(name, 'stop')
   const r = await api.emu.stop(name)
-  if (!r.ok) return toast('停止失败：' + r.error, 'error')
+  if (!r.ok) {
+    emuDropPending(name)
+    return toast('停止失败：' + r.error, 'error')
+  }
   toast(`${(a && a.display) || name} 已停止`, 'success')
   emuKickPoll()
 }
 
 async function emuRestart(name) {
   const a = emuById(name)
-  if (!a) return
+  if (!a || emuPending(name)) return
   toast('正在重启，先停后起…')
+  emuSetPending(name, 'stop')
   const s = await api.emu.stop(name)
-  if (!s.ok) return toast('停止失败：' + s.error, 'error')
+  if (!s.ok) {
+    emuDropPending(name)
+    return toast('停止失败：' + s.error, 'error')
+  }
   setTimeout(() => emuStart(name, { cold: true }), 1800)
   emuKickPoll()
 }
 
 function emuToggle(a) {
+  if (emuPending(a.name)) return
   if (a.running) emuStop(a.name)
   else emuStart(a.name)
 }
@@ -4256,11 +4361,16 @@ async function emuStopAll() {
   const list = state.emu.avds.filter((a) => a.running)
   if (!list.length) return toast('没有正在运行的模拟器')
   if (!confirm(`停止 ${list.length} 个正在运行的模拟器？`)) return
+  const btn = $('#emuStopAll')
+  setBusy(btn, true, '停止中')
+  for (const a of list) emuSetPending(a.name, 'stop')
   let ok = 0
   for (const a of list) {
     const r = await api.emu.stop(a.name)
     if (r.ok) ok++
+    else emuDropPending(a.name)
   }
+  setBusy(btn, false, '全部停止')
   toast(ok ? `已停止 ${ok} 个` : '停止失败，可在命令日志里看原因', ok ? 'success' : 'error')
   emuKickPoll()
 }
@@ -4308,16 +4418,17 @@ function emuRowMenu(evt, name) {
   const a = emuById(name)
   if (!a) return
   const canStart = state.emu.sdkOk
+  const pend = !!emuPending(name)
   const items = [
-    { label: '启动（后台，用投屏看）', disabled: !canStart || a.running, onClick: () => emuStart(name, { headless: true }) },
-    { label: '启动（弹模拟器窗口）', disabled: !canStart || a.running, onClick: () => emuStart(name, { headless: false }) },
-    { label: '冷启动（不加载快照）', disabled: !canStart || a.running, onClick: () => emuStart(name, { headless: state.emu.headless, cold: true }) },
+    { label: '启动（后台，用投屏看）', disabled: !canStart || a.running || pend, onClick: () => emuStart(name, { headless: true }) },
+    { label: '启动（弹模拟器窗口）', disabled: !canStart || a.running || pend, onClick: () => emuStart(name, { headless: false }) },
+    { label: '冷启动（不加载快照）', disabled: !canStart || a.running || pend, onClick: () => emuStart(name, { headless: state.emu.headless, cold: true }) },
     { sep: true },
-    { label: '清除数据启动', danger: true, disabled: !canStart || a.running, onClick: () => {
+    { label: '清除数据启动', danger: true, disabled: !canStart || a.running || pend, onClick: () => {
         if (confirm(`「${a.display || name}」的清数据启动会抹掉模拟器里所有数据，继续？`)) emuStart(name, { wipe: true })
       } },
-    { label: '停止', disabled: !a.running, onClick: () => emuStop(name) },
-    { label: '重启', disabled: !a.running, onClick: () => emuRestart(name) },
+    { label: '停止', disabled: !a.running || pend, onClick: () => emuStop(name) },
+    { label: '重启', disabled: !a.running || pend, onClick: () => emuRestart(name) },
     { sep: true },
     { label: '在投屏页打开', disabled: !a.running || !a.serial, onClick: () => {
         selectDevice(a.serial)
@@ -4328,7 +4439,7 @@ function emuRowMenu(evt, name) {
     { label: '复制 AVD 名称', onClick: () => copyText(name, 'AVD 名称已复制') },
     { label: '复制启动命令', disabled: !canStart, onClick: () => copyText(emuLaunchCmd(a), '启动命令已复制') },
     { sep: true },
-    { label: '删除这个模拟器…', danger: true, disabled: a.running, onClick: () => emuRemove(name) }
+    { label: '删除这个模拟器…', danger: true, disabled: a.running || pend, onClick: () => emuRemove(name) }
   ]
   showMenu(evt, items)
 }
@@ -4367,7 +4478,13 @@ function bindEmu() {
       toast(e.target.checked ? '启动模拟器时不弹窗口，画面看「投屏」页' : '启动模拟器时会弹出模拟器窗口')
     })
   }
-  $('#emuRefresh').addEventListener('click', () => emuLoad())
+  $('#emuRefresh').addEventListener('click', async () => {
+    const btn = $('#emuRefresh')
+    if (btn.disabled) return
+    setBusy(btn, true, '扫描中')
+    await emuLoad()
+    setBusy(btn, false, '重新扫描')
+  })
   $('#emuStopAll').addEventListener('click', emuStopAll)
   $('#emuSdk').addEventListener('click', () => {
     if (!state.emu.sdk) emuPickSdk()
@@ -4545,7 +4662,13 @@ function bindUI() {
       renderApps()
     })
   )
-  $('#btnReloadApps').addEventListener('click', () => loadApps(true))
+  $('#btnReloadApps').addEventListener('click', async () => {
+    const btn = $('#btnReloadApps')
+    if (btn.disabled) return
+    setBusy(btn, true, '刷新中')
+    await loadApps(true)
+    setBusy(btn, false, '刷新')
+  })
   $('#btnNames').addEventListener('click', () => fillNames())
   $('#btnBatch').addEventListener('click', () => toggleBatch())
   $('#batchCancel').addEventListener('click', () => toggleBatch(false))

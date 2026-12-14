@@ -561,6 +561,26 @@ select.input {
   color: var(--dim);
   background: rgba(255, 255, 255, 0.06);
 }
+/* 点了启动/停止、状态还没跟上来的过渡态 */
+.dstate.st-pending {
+  color: #ffcf8a;
+  background: rgba(255, 180, 58, 0.14);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dstate.st-pending .spinner {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+  border-top-color: #ffcf8a;
+}
+.emu-item.pending {
+  opacity: 0.92;
+}
+.emu-item .btn[disabled] {
+  cursor: progress;
+}
 .dev-item .dkind {
   font-size: 9.5px;
   color: var(--dim2);
