@@ -1,7 +1,7 @@
 {
   "name": "adb-manager",
   "productName": "ADB 手机管家",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Windows ADB 手机管理工具（无线调试优先 / 设备+应用管理 / 投屏 / 文件 / 性能 / 工具与测试报告）",
   "main": "src/main/index.js",
   "author": "Chris",
