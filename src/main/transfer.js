@@ -233,6 +233,17 @@ function clearDone() {
   return n
 }
 
+/** 单条移除记录：只删已经结束的任务（完成 / 失败 / 已取消） */
+function removeOne(id) {
+  const n = Number(id)
+  const t = tasks.get(n)
+  if (!t) return false
+  if (t.state === 'running' || t.state === 'queued') return false
+  tasks.delete(n)
+  flush()
+  return true
+}
+
 function clearAll() {
   for (const t of tasks.values()) {
     if (t.state === 'running' && t.child) {
@@ -276,6 +287,7 @@ module.exports = {
   list,
   cancel,
   retry,
+  removeOne,
   clearDone,
   clearAll,
   waitAll,

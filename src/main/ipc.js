@@ -324,6 +324,7 @@ function register(win) {
 
   handle('xf:cancel', async (_e, id) => transfer.cancel(id))
   handle('xf:retry', async (_e, id) => transfer.retry(id))
+  handle('xf:remove', async (_e, id) => transfer.removeOne(id))
   handle('xf:clearDone', async () => transfer.clearDone())
   handle('xf:clearAll', async () => transfer.clearAll())
 

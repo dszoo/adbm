@@ -2380,6 +2380,9 @@ function renderXf() {
   const bar = $('#xfBar')
   const tasks = state.xf
   if (!tasks.length) {
+    // 队列空了连内容一起清掉，避免下次展开时看到上一次的旧行
+    $('#xfList').innerHTML = ''
+    $('#xfSummary').textContent = ''
     bar.classList.add('hidden')
     return
   }
@@ -2417,7 +2420,7 @@ function renderXf() {
       const acts =
         t.state === 'running' || t.state === 'queued'
           ? `<button data-xf="cancel" data-id="${t.id}" title="取消">✕</button>`
-          : `<button data-xf="retry" data-id="${t.id}" title="重试">↻</button><button data-xf="cancel" data-id="${
+          : `<button data-xf="retry" data-id="${t.id}" title="重试">↻</button><button data-xf="remove" data-id="${
               t.id
             }" title="移除记录">✕</button>`
       return (
@@ -2438,8 +2441,12 @@ function renderXf() {
     .forEach((b) => {
       b.onclick = async () => {
         const id = Number(b.dataset.id)
-        if (b.dataset.xf === 'retry') await api.xf.retry(id)
-        else await api.xf.cancel(id)
+        const act = b.dataset.xf
+        if (act === 'retry') await api.xf.retry(id)
+        else if (act === 'remove') {
+          const r = await api.xf.remove(id)
+          if (!r || !r.ok) toast('移除失败：' + ((r && r.error) || '未知原因'), 'error')
+        } else await api.xf.cancel(id)
       }
     })
 }

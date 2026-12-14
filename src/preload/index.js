@@ -103,6 +103,7 @@ contextBridge.exposeInMainWorld('api', {
     pull: (serial, items, localDir) => invoke('xf:pull', serial, items, localDir),
     cancel: (id) => invoke('xf:cancel', id),
     retry: (id) => invoke('xf:retry', id),
+    remove: (id) => invoke('xf:remove', id),
     clearDone: () => invoke('xf:clearDone'),
     clearAll: () => invoke('xf:clearAll'),
     onUpdate: (cb) => on('xf:update', cb)
