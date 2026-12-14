@@ -423,20 +423,24 @@
                 <button id="mvStart" class="btn primary">开始投屏</button>
                 <button id="mvStop" class="btn ghost" disabled>停止</button>
                 <button id="mvShot" class="btn ghost">截一帧</button>
-                <span class="dim">间隔</span>
-                <select id="mvInterval" class="input sm-input" style="width: 92px">
-                  <option value="150">150ms</option>
-                  <option value="300" selected>300ms</option>
-                  <option value="500">500ms</option>
-                  <option value="1000">1s</option>
-                </select>
-                <span class="dim">缩放</span>
-                <select id="mvScale" class="input sm-input" style="width: 92px">
-                  <option value="fit" selected>适应窗口</option>
-                  <option value="50">50%</option>
-                  <option value="75">75%</option>
-                  <option value="100">原始</option>
-                </select>
+                <span class="mv-opt" id="mvOptInterval">
+                  <span class="dim">间隔</span>
+                  <select id="mvInterval" class="input sm-input" style="width: 92px">
+                    <option value="150">150ms</option>
+                    <option value="300" selected>300ms</option>
+                    <option value="500">500ms</option>
+                    <option value="1000">1s</option>
+                  </select>
+                </span>
+                <span class="mv-opt" id="mvOptScale">
+                  <span class="dim">缩放</span>
+                  <select id="mvScale" class="input sm-input" style="width: 92px">
+                    <option value="fit" selected>适应窗口</option>
+                    <option value="50">50%</option>
+                    <option value="75">75%</option>
+                    <option value="100">原始</option>
+                  </select>
+                </span>
                 <span id="mvStat" class="dim">未开始</span>
                 <span class="flex1"></span>
                 <button id="mvScrcpyBtn" class="btn ghost icon-scrcpy off" title="scrcpy 设置">
@@ -447,6 +451,10 @@
                   </svg>
                   <i class="dot"></i>
                 </button>
+              </div>
+              <div id="mvWarn" class="mv-warn hidden">
+                <span id="mvWarnText"></span>
+                <button id="mvWarnClose" class="btn ghost sm">知道了</button>
               </div>
               <div class="mirror-body">
                 <div class="mirror-stage" id="mirrorStage">

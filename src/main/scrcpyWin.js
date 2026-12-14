@@ -85,8 +85,10 @@ function Place($x, $y, $w, $h) {
   $py = [int][math]::Round($y * $dpiScale)
   $pw = [int][math]::Round($w * $dpiScale)
   $ph = [int][math]::Round($h * $dpiScale)
-  # SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE
-  [ABW]::SetWindowPos($gw, [IntPtr]::Zero, $px, $py, $pw, $ph, 0x0004 -bor 0x0020 -bor 0x0010) | Out-Null
+  # 关键：不带 SWP_NOZORDER，hWndInsertAfter 传 HWND_TOP(=0)，每次摆位都把 scrcpy 窗口提到同层最上。
+  # 否则 Chromium 的渲染窗口会压在它上面，鼠标点击落在网页上，scrcpy 收不到点击（表现为「点不动」）。
+  # SWP_FRAMECHANGED | SWP_NOACTIVATE
+  [ABW]::SetWindowPos($gw, [IntPtr]::Zero, $px, $py, $pw, $ph, 0x0020 -bor 0x0010) | Out-Null
 }
 
 while ($true) {

@@ -4038,6 +4038,27 @@ function mirrorUiSync() {
   const busy = mirror.on || !!scEmbed.pid
   if (a) a.disabled = busy
   if (b) b.disabled = !busy
+  // scrcpy 投屏时：间隔 / 缩放 是截图流专用的，界面收起来，别让人以为是 scrcpy 的开关
+  const pane = $('#pane-mirror')
+  if (pane) pane.classList.toggle('scrcpy-mode', !!scEmbed.pid)
+  scrcpyIcon()
+}
+
+/** 工具栏 scrcpy 图标：只有「正在用 scrcpy 投屏」才亮绿灯；装好但空闲是灰点，缺 server 是黄点，没装是暗的 */
+function scrcpyIcon() {
+  const b = $('#mvScrcpyBtn')
+  if (!b) return
+  const info = scState.info || {}
+  const ok = !!(info.exists && info.serverOk)
+  const run = !!scEmbed.pid
+  b.classList.toggle('run', run)
+  b.classList.toggle('ready', !run && ok)
+  b.classList.toggle('warn', !run && !!info.exists && !info.serverOk)
+  b.classList.toggle('off', !info.exists)
+  if (run) b.title = 'scrcpy 正在投屏（点开可看参数 / 结束）'
+  else if (ok) b.title = `scrcpy ${info.version || ''} · ${SC_SOURCE[info.source] || info.source}（点开设置）`.replace(/\s+/g, ' ')
+  else if (info.exists) b.title = 'scrcpy 不完整（缺 scrcpy-server），点开修复'
+  else b.title = '未安装 scrcpy，点开下载'
 }
 
 function mirrorLog(t) {
@@ -4170,8 +4191,7 @@ function mirrorPoint(ev) {
 }
 
 /** 「开始投屏」= 先选怎么投：scrcpy（流畅，推荐）还是截图流（零依赖） */
-function mirrorStartMenu() {
-  const btn = $('#mvStart')
+function mirrorStartMenu() {  const btn = $('#mvStart')
   const r = btn.getBoundingClientRect()
   const info = scState.info || {}
   const scReady = !!(info.exists && info.serverOk)
@@ -4188,6 +4208,7 @@ function mirrorStartMenu() {
 async function scrcpyStartMirror() {
   const d = requireOnline()
   if (!d) return
+  scSlowReset(d.serial)
   const r = await api.mirror.scrcpyLaunch(d.serial)
   if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
   if (mirror.on) mirrorStop('改用 scrcpy 投屏')
@@ -4198,8 +4219,49 @@ async function scrcpyStartMirror() {
   toast(ok ? 'scrcpy 已投到本页' : 'scrcpy 已启动（未能嵌入，窗口独立显示）', ok ? 'success' : 'warn')
 }
 
+// ---- scrcpy 投屏帧率过低的提示：一次投屏只提示一次，别刷屏
+const scSlow = { serial: '', warned: false, low: 0 }
+
+function hideMirrorWarn() {
+  const el = $('#mvWarn')
+  if (el) el.classList.add('hidden')
+}
+
+function scSlowReset(serial) {
+  scSlow.serial = serial || ''
+  scSlow.warned = false
+  scSlow.low = 0
+  hideMirrorWarn()
+}
+
+function scSlowHintText(fps) {
+  // 模拟器和真机瓶颈完全不同，给的建议也分开
+  if (/^emulator-/i.test(scSlow.serial)) {
+    return `画面只有 ${fps} 帧/秒，多半是本机跑模拟器吃力：到「模拟器」页右键这台 AVD → 硬件调整，把内存加到 4096MB 以上、CPU 核数加到 4–6，或把分辨率降到 720×1600 再冷启动；同时别在后台跑编译、视频渲染这类重负载。`
+  }
+  return `画面只有 ${fps} 帧/秒，卡点在手机上：先清掉后台大应用、关掉省电 / 游戏加速限制，数据线换 USB3 口或换短线；还慢就在 scrcpy 设置里把「分辨率上限」降到 720p、「帧率上限」设 60。`
+}
+
+/** 连续 3 次采样都低于 10 帧才提示（画面静止时 scrcpy 报 0，不算慢） */
+function scSlowCheck() {
+  if (!scStats.pid) return
+  const fps = scStats.fps
+  if (fps > 0 && fps < 10) scSlow.low++
+  else if (fps >= 10) scSlow.low = 0
+  if (scSlow.warned || scSlow.low < 3) return
+  scSlow.warned = true
+  const txt = Math.round(fps * 10) / 10
+  const box = $('#mvWarnText')
+  if (box) box.textContent = scSlowHintText(txt)
+  const el = $('#mvWarn')
+  if (el) el.classList.remove('hidden')
+  mirrorLog(`帧率偏低（${txt} 帧/秒），已给出优化建议（本次投屏不再重复提示）`)
+}
+
 function bindMirror() {
   $('#mvStart').addEventListener('click', mirrorStartMenu)
+  const warnClose = $('#mvWarnClose')
+  if (warnClose) warnClose.addEventListener('click', () => hideMirrorWarn())
   $('#mvStop').addEventListener('click', async () => {
     // 同一个「停止」管两种投屏：scrcpy 在跑就先停 scrcpy
     if (scEmbed.pid) {
@@ -4217,7 +4279,10 @@ function bindMirror() {
     scStats.h = (s && Number(s.h)) || 0
     // scrcpy 自己退了（手机上点退出、拔线等）：把嵌入态一起收掉
     if (!scStats.pid && scEmbed.pid) scEmbedStop()
-    else refreshMirrorStat()
+    else {
+      scSlowCheck()
+      refreshMirrorStat()
+    }
   })
   $('#mvInterval').addEventListener('change', () => {
     if (mirror.on) mirrorLog('帧间隔改为 ' + $('#mvInterval').value + 'ms')
@@ -4367,29 +4432,20 @@ function scFmtBytes(n) {
   return v + ' B'
 }
 
-/** 刷新工具栏图标的三种状态：灰=没有 / 绿=可用 / 黄=不完整 */
+/** 刷新工具栏图标状态（三种安装状态 + 是否正在投屏，颜色由 scrcpyIcon 统一算） */
 async function scrcpySync() {
   const r = await api.scrcpy.info()
   const b = $('#mvScrcpyBtn')
   if (!b) return
   if (!r.ok) {
-    b.classList.remove('ok', 'warn')
+    b.classList.remove('run', 'ready', 'warn', 'off')
     b.classList.add('off')
     b.title = 'scrcpy 设置（读取失败：' + r.error + '）'
     return
   }
-  const info = r.data
-  scState.info = info
-  const ok = info.exists && info.serverOk
-  b.classList.toggle('ok', ok)
-  b.classList.toggle('off', !info.exists)
-  b.classList.toggle('warn', !!info.exists && !info.serverOk)
-  b.title = ok
-    ? `scrcpy ${info.version || ''} · ${SC_SOURCE[info.source] || info.source}（点开设置）`.replace(/\s+/g, ' ')
-    : info.exists
-    ? 'scrcpy 不完整（缺 scrcpy-server），点开修复'
-    : '未安装 scrcpy，点开下载'
-  return info
+  scState.info = r.data
+  scrcpyIcon()
+  return r.data
 }
 
 function scShowProgress(p) {
@@ -4672,6 +4728,13 @@ async function scEmbedStart(pid) {
   if (!rect) return false
   const r = await api.scrcpy.embed({ rect })
   const ok = !!(r.ok && r.data && r.data.embedded)
+  if (!ok) {
+    // 没能嵌进来就别切 scrcpy 模式，否则界面里啥也看不到
+    scEmbed.pid = 0
+    mirrorUiSync()
+    refreshMirrorStat()
+    return false
+  }
   if (ok) {
     scEmbed.shown = true
     // 布局会动（缩放、拖窗口、抽屉），800ms 跟一次位置；顺便看进程还在不在
@@ -4700,6 +4763,7 @@ function scEmbedStop() {
   scStats.w = 0
   scStats.h = 0
   api.scrcpy.embedHide()
+  hideMirrorWarn()
   mirrorUiSync()
   if (!mirror.on) setMirrorStat('未开始')
 }
@@ -5109,7 +5173,7 @@ async function emuLoad(opts = {}) {
 function autoStartMirror(tries) {
   if (!tries) return
   setTimeout(() => {
-    if (mirror.on) return
+    if (mirror.on || scEmbed.pid) return // 已经在用 scrcpy 投，就别再叠一层截图流
     if (state.tab !== 'mirror' || !state.current) return
     mirrorStart()
     setTimeout(() => {
