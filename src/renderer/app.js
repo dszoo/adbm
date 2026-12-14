@@ -264,6 +264,7 @@ function setWifiCollapsed(v, save) {
 // 这一步只在拿到第一份设备快照后判一次：否则启动时还没读到设备就先展开，之后又不会自动收回去。
 let wifiUserChosen = false
 let wifiAutoDecided = false
+let lastUsableCount = -1
 const WIFI_FOLD_KEY = 'ui.wifiCollapsed.v3'
 
 function initWifiCard() {
@@ -502,11 +503,15 @@ function showMainEmpty() {
 
 function onDevices(devices) {
   state.devices = devices || []
+  const usableNow = state.devices.filter((d) => d.state === 'device')
   // 没手动折过的话，按第一份真实设备快照定一次：有可用设备 → 折叠；一台都没有 → 展开
   if (!wifiUserChosen && !wifiAutoDecided) {
     wifiAutoDecided = true
-    setWifiCollapsed(state.devices.some((d) => d.state === 'device'), false)
+    setWifiCollapsed(usableNow.length > 0, false)
   }
+  // 设备从「有」变成「一台都没有」（拔线、断无线、删掉最后一个）时，展开无线调试面板当入口
+  if (usableNow.length === 0 && lastUsableCount > 0) setWifiCollapsed(false, false)
+  lastUsableCount = usableNow.length
   renderDevices()
   renderSaved()
 

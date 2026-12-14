@@ -2338,7 +2338,55 @@ body.file-drop-active .app-shell {
 .set-row.set-row-col { flex-wrap: wrap; align-items: flex-start; }
 .set-row.set-row-col > div:first-child { flex: 1 1 100%; min-width: 0; }
 .set-row.set-row-col .set-acts { padding-top: 2px; }
-/* 输入框右侧的小图标按钮（复制 / 管理） */
+/* 输入框内部右侧的小图标按钮（复制 / 管理） */
+.input-with-ico {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.input-with-ico > .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 58px;
+}
+.ico-in-group {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+.ico-in {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim2);
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+.ico-in svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ico-in:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(90, 150, 255, 0.16);
+}
+.ico-in:disabled { opacity: 0.35; cursor: not-allowed; }
 .icon-btn {
   flex: 0 0 auto;
   width: 28px;
