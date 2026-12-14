@@ -2,13 +2,13 @@
 
 const fs = require('fs')
 const path = require('path')
-const { spawn } = require('child_process')
 const { ipcMain, dialog, shell, app, BrowserWindow, nativeImage } = require('electron')
 const adb = require('./adb')
 const store = require('./store')
 const appmeta = require('./appmeta')
 const transfer = require('./transfer')
 const emulator = require('./emulator')
+const scrcpy = require('./scrcpy')
 
 function ok(data) {
   return { ok: true, data }
@@ -34,22 +34,6 @@ function shotDir() {
   return dir
 }
 
-/** scrcpy.exe 查找：设置里指定的 → 随包 resources/scrcpy → PATH */
-function scrcpyPath() {
-  const cfg = store.get().settings || {}
-  const cands = []
-  if (cfg.scrcpyPath) cands.push(cfg.scrcpyPath)
-  if (process.resourcesPath) cands.push(path.join(process.resourcesPath, 'scrcpy', 'scrcpy.exe'))
-  cands.push(path.join(__dirname, '..', '..', 'resources', 'scrcpy', 'scrcpy.exe'))
-  for (const p of cands) {
-    try {
-      if (p && fs.existsSync(p)) return p
-    } catch {
-      /* ignore */
-    }
-  }
-  return ''
-}
 
 function register(win) {
   transfer.init((list) => {
@@ -486,13 +470,17 @@ function register(win) {
 
   handle('mirror:text', async (_e, serial, text) => adb.inputText(serial, text))
 
-  // 可选：本机放了 scrcpy.exe 就拉起官方窗口做高帧率投屏
-  handle('mirror:scrcpyInfo', async () => {
-    const p = scrcpyPath()
-    return { path: p, exists: !!p }
+  // scrcpy：定位 / 下载 / 参数 / 启动（细节都在 scrcpy.js）
+  scrcpy.onProgress((p) => {
+    if (win && !win.isDestroyed()) win.webContents.send('scrcpy:progress', p)
   })
 
-  handle('mirror:scrcpyPick', async () => {
+  handle('scrcpy:info', async () => {
+    const r = scrcpy.resolve()
+    return { ...r, opts: scrcpy.opts(), rootDir: scrcpy.rootDir() }
+  })
+
+  handle('scrcpy:pick', async () => {
     const res = await dialog.showOpenDialog(win, {
       title: '选择 scrcpy.exe',
       properties: ['openFile'],
@@ -500,20 +488,31 @@ function register(win) {
     })
     if (res.canceled || !res.filePaths.length) return { canceled: true }
     store.setSetting('scrcpyPath', res.filePaths[0])
-    return { canceled: false, path: res.filePaths[0] }
+    return { canceled: false, info: scrcpy.resolve() }
   })
 
-  handle('mirror:scrcpyLaunch', async (_e, serial, opts = {}) => {
-    const p = scrcpyPath()
-    if (!p) throw new Error('没找到 scrcpy.exe，先点「指定 scrcpy」选一个')
-    const args = ['-s', serial, `--max-size=${Math.max(480, Number(opts.maxSize) || 1024)}`]
-    if (opts.maxFps) args.push(`--max-fps=${Number(opts.maxFps)}`)
-    if (opts.bitRate) args.push(`--video-bit-rate=${Number(opts.bitRate)}`)
-    if (opts.noAudio) args.push('--no-audio')
-    const child = spawn(p, args, { cwd: path.dirname(p), detached: true, windowsHide: false, stdio: 'ignore' })
-    child.unref()
-    return { pid: child.pid, args }
+  handle('scrcpy:resetPath', async () => {
+    store.setSetting('scrcpyPath', '')
+    return scrcpy.resolve()
   })
+
+  handle('scrcpy:openDir', async () => {
+    const r = scrcpy.resolve()
+    const dir = r.dir || scrcpy.rootDir()
+    fs.mkdirSync(dir, { recursive: true })
+    await shell.openPath(dir)
+    return dir
+  })
+
+  handle('scrcpy:download', async () => scrcpy.download())
+
+  handle('scrcpy:cancel', async () => ({ canceled: scrcpy.cancel() }))
+
+  handle('scrcpy:remove', async () => scrcpy.removeDownloaded())
+
+  handle('scrcpy:saveOpts', async (_e, patch) => scrcpy.saveOpts(patch || {}))
+
+  handle('mirror:scrcpyLaunch', async (_e, serial, opts = {}) => scrcpy.launch(serial, opts))
 
   // ---------------------------------------------------------- 录屏
   handle('rec:start', async (_e, serial, opts) => adb.recordStart(serial, opts || {}))

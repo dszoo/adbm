@@ -1,0 +1,8 @@
+想把 scrcpy 直接打进安装包（离线也能用）就把解压后的文件放在这个目录，
+也就是让 resources\scrcpy\scrcpy.exe 与 scrcpy-server 同级存在。
+
+来源：https://github.com/Genymobile/scrcpy/releases 里的 scrcpy-win64-v<版本>.zip
+体积：zip 约 11 MB，解压后约 26 MB（安装包大约多 11 MB）
+
+不放也可以：投屏页右上角的 scrcpy 图标点开就能联网下载官方最新版，
+装到 %APPDATA%\ADB 手机管家\scrcpy\v<版本>，不占安装包体积。

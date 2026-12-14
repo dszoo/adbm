@@ -38,6 +38,13 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "resources/scrcpy",
+        "to": "scrcpy",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "win": {

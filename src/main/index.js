@@ -214,7 +214,6 @@ app.whenReady().then(async () => {
   if (process.env.ADBTOOL_SELFTEST === '1') runSelfTest()
   if (process.env.ADBTOOL_EMUCHECK === '1') runEmuCheck()
   if (process.env.ADBTOOL_FSCHECK === '1') runFsCheck()
-
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -884,6 +883,7 @@ async function runFsCheck() {
       'APP_ROW_MENU_OK',
       !!(
         rowMenu &&
+        rowMenu.items &&
         rowMenu.items.includes('跟踪性能（跳到性能页）') &&
         rowMenu.items.includes('跟踪日志（跳到 Logcat）') &&
         rowMenu.items.includes('导出 APK') &&
@@ -939,6 +939,57 @@ async function runFsCheck() {
       )
     )
     }
+
+    // 9e) scrcpy：工具栏只剩一个图标按钮，点开右侧抽屉能改参数并落盘（这一步不联网）
+    const scCheck = await exec(
+      `(async function(){
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+        switchTab('mirror')
+        await wait(500)
+        const btn = document.querySelector('#mvScrcpyBtn')
+        const oldBtns = !!(document.querySelector('#mvScrcpy') || document.querySelector('#mvScrcpyPick'))
+        const hasIcon = !!(btn && btn.querySelector('svg'))
+        await openScrcpy()
+        await wait(1000)
+        const opened = utilOpen()
+        const badge = (document.querySelector('.sc-badge') || {}).textContent || ''
+        const rows = document.querySelectorAll('#utilBody .set-row').length
+        const info = await api.scrcpy.info()
+        const sel = document.querySelector('#scMaxFps')
+        if (sel) { sel.value = '90'; sel.dispatchEvent(new Event('change', { bubbles: true })) }
+        await wait(500)
+        const after = await api.scrcpy.info()
+        await api.scrcpy.saveOpts({ maxFps: 60 })
+        closeUtil()
+        await wait(300)
+        return {
+          hasIcon,
+          oldBtns,
+          opened,
+          badge,
+          rows,
+          pathOk: info.ok ? info.data.exists === !!info.data.path : false,
+          source: info.ok ? info.data.source : '',
+          serverOk: info.ok ? info.data.serverOk : false,
+          fpsSaved: after.ok ? after.data.opts.maxFps : null,
+          closed: !utilOpen()
+        }
+      })()`
+    )
+    say('SCRCPY_DRAWER', scCheck)
+    say(
+      'SCRCPY_DRAWER_OK',
+      !!(
+        scCheck &&
+        scCheck.hasIcon &&
+        !scCheck.oldBtns &&
+        scCheck.opened &&
+        scCheck.rows >= 9 &&
+        scCheck.pathOk &&
+        scCheck.fpsSaved === 90 &&
+        scCheck.closed
+      )
+    )
 
     // 10) 手机文件预览：副标题不能是 HTML，正文里得有 img
     await exec(

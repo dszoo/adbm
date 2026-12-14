@@ -443,8 +443,14 @@
                 </select>
                 <span id="mvStat" class="dim">未开始</span>
                 <span class="flex1"></span>
-                <button id="mvScrcpy" class="btn ghost" title="需要本机有 scrcpy.exe">scrcpy 高帧率</button>
-                <button id="mvScrcpyPick" class="btn ghost sm">指定 scrcpy</button>
+                <button id="mvScrcpyBtn" class="btn ghost icon-scrcpy off" title="scrcpy 设置">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="4" y="1.5" width="8" height="13" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+                    <path d="M6.6 6.2 9.9 8 6.6 9.8Z" fill="currentColor" />
+                    <path d="M6.6 12.3h2.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
+                  </svg>
+                  <i class="dot"></i>
+                </button>
               </div>
               <div class="mirror-body">
                 <div class="mirror-stage" id="mirrorStage">
@@ -478,7 +484,7 @@
                   </div>
                   <div class="ms-title">说明</div>
                   <div class="ms-tip">
-                    把 APK 拖到画面里会直接安装；滚轮 = 上下滑动。高帧率投屏请用 scrcpy（本机有 scrcpy.exe 时按钮可用）。
+                    把 APK 拖到画面里会直接安装；滚轮 = 上下滑动。要高帧率 / 低延迟就用右上角 scrcpy 图标（可在里面下载或指定 scrcpy）。
                   </div>
                   <div id="mvLog" class="ms-log"></div>
                 </aside>

@@ -2798,3 +2798,124 @@ body.file-drop-active .app-shell {
 .emu-foot code {
   color: #9fb4d0;
 }
+
+/* ============================================================ scrcpy 图标按钮 + 设置抽屉 */
+.btn.icon-scrcpy {
+  position: relative;
+  width: 32px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.btn.icon-scrcpy svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.btn.icon-scrcpy .dot {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #6b7688;
+  box-shadow: 0 0 0 2px rgba(13, 17, 23, 0.9);
+}
+.btn.icon-scrcpy.ok .dot {
+  background: #3ddc84;
+}
+.btn.icon-scrcpy.warn .dot {
+  background: #ffb43a;
+}
+.btn.icon-scrcpy.off svg {
+  opacity: 0.5;
+}
+
+.sc-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 6px;
+}
+.sc-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--dim);
+  flex: 0 0 auto;
+}
+.sc-badge.ok {
+  color: #3ddc84;
+  border-color: rgba(61, 220, 132, 0.45);
+  background: rgba(61, 220, 132, 0.1);
+}
+.sc-badge.warn {
+  color: #ffb43a;
+  border-color: rgba(255, 180, 58, 0.45);
+  background: rgba(255, 180, 58, 0.1);
+}
+.sc-badge.off {
+  color: #8b97a8;
+}
+.sc-meta {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.sc-path {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  color: #9fb4d0;
+  background: #0f141d;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  word-break: break-all;
+  line-height: 1.5;
+}
+.sc-warn {
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #ffb43a;
+  background: rgba(255, 180, 58, 0.08);
+  border: 1px solid rgba(255, 180, 58, 0.3);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.sc-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  justify-content: flex-start;
+}
+.sc-progress {
+  margin-top: 10px;
+}
+.sc-progress .sc-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: #0f141d;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.sc-progress .sc-bar > i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent, #3b82f6);
+  transition: width 0.18s linear;
+}
+.sc-progress .sc-ptext {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.sc-progress.err .sc-bar > i {
+  background: #ff5f57;
+}

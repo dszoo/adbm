@@ -4148,39 +4148,259 @@ function bindMirror() {
     mirrorLog('粘贴 ' + text.slice(0, 40))
   })
 
-  // scrcpy（可选）
-  const refreshScrcpy = async () => {
-    const r = await api.mirror.scrcpyInfo()
-    const ok = r.ok && r.data.exists
-    const b = $('#mvScrcpy')
-    b.disabled = !ok
-    b.title = ok ? '用 ' + r.data.path + ' 投屏（高帧率）' : '本机没有 scrcpy.exe，点右边「指定 scrcpy」'
+  // scrcpy：一个图标按钮，点开右侧抽屉做全部设置（下载 / 指定 / 参数）
+  $('#mvScrcpyBtn').addEventListener('click', openScrcpy)
+  scrcpySync()
+}
+
+// ------------------------------------------------------------ scrcpy 抽屉
+const scState = { info: null, busy: false }
+
+const SC_SOURCE = {
+  manual: '手动指定',
+  downloaded: '已下载',
+  bundled: '随包内置',
+  path: '系统 PATH'
+}
+
+function scFmtBytes(n) {
+  const v = Number(n) || 0
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB'
+  if (v >= 1024) return Math.round(v / 1024) + ' KB'
+  return v + ' B'
+}
+
+/** 刷新工具栏图标的三种状态：灰=没有 / 绿=可用 / 黄=不完整 */
+async function scrcpySync() {
+  const r = await api.scrcpy.info()
+  const b = $('#mvScrcpyBtn')
+  if (!b) return
+  if (!r.ok) {
+    b.classList.remove('ok', 'warn')
+    b.classList.add('off')
+    b.title = 'scrcpy 设置（读取失败：' + r.error + '）'
+    return
   }
-  refreshScrcpy()
-  $('#mvScrcpyPick').addEventListener('click', async () => {
-    const r = await api.mirror.scrcpyPick()
-    if (!r.ok) return toast('选择失败：' + r.error, 'error')
-    if (r.data.canceled) return
-    toast('已记住 scrcpy：' + r.data.path)
-    refreshScrcpy()
-  })
-  $('#mvScrcpy').addEventListener('click', async () => {
-    const d = requireOnline()
-    if (!d) return
-    const r = await api.mirror.scrcpyLaunch(d.serial, {
-      maxSize: 1024,
-      maxFps: 30,
-      bitRate: 8000000,
-      noAudio: true
+  const info = r.data
+  scState.info = info
+  const ok = info.exists && info.serverOk
+  b.classList.toggle('ok', ok)
+  b.classList.toggle('off', !info.exists)
+  b.classList.toggle('warn', !!info.exists && !info.serverOk)
+  b.title = ok
+    ? `scrcpy ${info.version || ''} · ${SC_SOURCE[info.source] || info.source}（点开设置）`.replace(/\s+/g, ' ')
+    : info.exists
+    ? 'scrcpy 不完整（缺 scrcpy-server），点开修复'
+    : '未安装 scrcpy，点开下载'
+  return info
+}
+
+function scShowProgress(p) {
+  const box = $('#scProgress')
+  if (!box) return
+  box.classList.remove('hidden')
+  const bar = box.querySelector('.sc-bar > i')
+  const txt = box.querySelector('.sc-ptext')
+  const map = { meta: '读取版本信息…', download: '下载中', verify: '校验 SHA256…', extract: '解压中…', done: '完成', error: '失败', cancel: '已取消' }
+  if (p.phase === 'download') {
+    const pct = p.total ? Math.min(100, Math.round((p.got / p.total) * 100)) : 0
+    if (bar) bar.style.width = pct + '%'
+    if (txt) txt.textContent = `${p.version ? 'v' + p.version + ' · ' : ''}${scFmtBytes(p.got)} / ${scFmtBytes(p.total)} · ${pct}%`
+  } else {
+    if (bar) bar.style.width = p.phase === 'done' ? '100%' : p.phase === 'error' ? '100%' : '35%'
+    if (txt) txt.textContent = (map[p.phase] || p.phase) + (p.error ? '：' + p.error : '')
+    if (p.phase === 'done' || p.phase === 'error') {
+      box.classList.toggle('err', p.phase === 'error')
+      const btn = $('#scDownload')
+      if (btn) btn.disabled = false
+      scState.busy = false
+    }
+  }
+}
+
+function scRow(label, desc, control) {
+  return `<label class="set-row"><div><div class="set-name">${label}</div>${
+    desc ? `<div class="set-desc">${desc}</div>` : ''
+  }</div>${control}</label>`
+}
+
+function scOptsHtml(o) {
+  const sel = (id, opts, cur) =>
+    `<select id="${id}" class="input select">${opts
+      .map(([v, t]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${t}</option>`)
+      .join('')}</select>`
+  return (
+    scRow('分辨率上限', '越大越清晰，也越吃带宽', sel('scMaxSize', [[720, '720p'], [1024, '1024p'], [1440, '1440p'], [1920, '1080p'], [0, '原始']], o.maxSize)) +
+    scRow('帧率上限', '默认 60；USB 才跟得上', sel('scMaxFps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [0, '不限']], o.maxFps)) +
+    scRow('码率', '无线投屏建议 4 Mbps 以下', sel('scBitRate', [[4000000, '4 Mbps'], [8000000, '8 Mbps'], [16000000, '16 Mbps'], [32000000, '32 Mbps']], o.bitRate)) +
+    scRow('不传声音', '音频转发需要 Android 11+', `<input type="checkbox" id="scNoAudio" ${o.noAudio ? 'checked' : ''} />`) +
+    scRow('全屏启动', '', `<input type="checkbox" id="scFullscreen" ${o.fullscreen ? 'checked' : ''} />`) +
+    scRow('窗口置顶', '', `<input type="checkbox" id="scAlwaysOnTop" ${o.alwaysOnTop ? 'checked' : ''} />`) +
+    scRow('投屏时关掉手机屏幕', '省电，画面仍在电脑上', `<input type="checkbox" id="scTurnOff" ${o.turnScreenOff ? 'checked' : ''} />`) +
+    scRow('同时录制成 mp4', '存到「视频 / ADB手机管家-scrcpy」', `<input type="checkbox" id="scRecord" ${o.record ? 'checked' : ''} />`) +
+    scRow('用本工具的 adb 连接', '关掉可改用 scrcpy 自带 adb', `<input type="checkbox" id="scOwnAdb" ${o.useOwnAdb !== false ? 'checked' : ''} />`)
+  )
+}
+
+async function openScrcpy() {
+  openUtil('scrcpy', '下载、指定路径与投屏参数', '<div class="dim">读取中…</div>', '')
+  const info = (await scrcpySync()) || { exists: false }
+  const o = info.opts || {}
+  const state = !info.exists ? 'off' : info.serverOk ? 'ok' : 'warn'
+  const badge = { off: '未安装', ok: '可用', warn: '不完整' }[state]
+  const body = `
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">当前使用</div>
+      <div class="sc-state">
+        <span class="sc-badge ${state}">${badge}</span>
+        <span class="sc-meta">${info.version ? 'v' + info.version : '版本未知'}${
+    info.source ? ' · ' + (SC_SOURCE[info.source] || info.source) : ''
+  }</span>
+      </div>
+      <div class="sc-path" title="${esc(info.path || '')}">${info.path ? esc(info.path) : '没有找到 scrcpy.exe'}</div>
+      ${
+        info.exists && !info.serverOk
+          ? '<div class="sc-warn">只找到 scrcpy.exe，同目录缺 <b>scrcpy-server</b>，这样启动会失败。重新下载一份即可。</div>'
+          : ''
+      }
+      <div class="set-acts sc-acts">
+        <button class="btn primary sm" id="scDownload">${info.exists ? '下载最新版' : '下载并安装'}</button>
+        <button class="btn ghost sm" id="scPick">浏览指定…</button>
+        <button class="btn ghost sm" id="scOpenDir">打开目录</button>
+        <button class="btn ghost sm" id="scReset" ${info.source === 'manual' ? '' : 'disabled'}>恢复自动</button>
+        <button class="btn ghost sm" id="scRemove" ${
+          info.installed && info.installed.length ? '' : 'disabled'
+        }>删除已下载</button>
+        <button class="btn ghost sm hidden" id="scCancel">取消下载</button>
+      </div>
+      <div id="scProgress" class="sc-progress hidden"><div class="sc-bar"><i></i></div><div class="sc-ptext"></div></div>
+      <div class="set-desc">${
+        info.installed && info.installed.length ? '已下载版本：v' + info.installed.join(' / v') + '（只保留最新）' : '未下载过'
+      }</div>
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">投屏参数</div>
+      ${scOptsHtml(o)}
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">下载源</div>
+      <input id="scMirror" class="input" spellcheck="false" placeholder="留空 = 直连 GitHub，失败自动走内置加速" value="${esc(o.mirror || '')}" />
+      <div class="set-desc">可以填前缀式加速地址，例如 https://ghfast.top/ ，下载时会拼在官方地址前面。</div>
+    </div>`
+  const foot = `<button class="btn primary" id="scStart" ${state === 'ok' ? '' : 'disabled'}>用 scrcpy 投屏</button>
+    <span class="dim flex1"></span><span class="dim">参数改完即时保存</span>`
+  openUtil('scrcpy', info.exists ? `v${info.version || '?'} · ${SC_SOURCE[info.source] || ''}` : '未安装', body, foot)
+  scBind()
+}
+
+function scBind() {
+  const save = async (patch) => {
+    const r = await api.scrcpy.saveOpts(patch)
+    if (!r.ok) return toast('保存失败：' + r.error, 'error')
+    if (scState.info) scState.info.opts = r.data
+  }
+  const bind = (sel, key, kind) => {
+    const el = $(sel)
+    if (!el) return
+    el.addEventListener('change', () => {
+      const v = kind === 'bool' ? el.checked : kind === 'num' ? Number(el.value) || 0 : el.value
+      save({ [key]: v })
     })
-    if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
-    toast('scrcpy 窗口已拉起（pid ' + r.data.pid + '）')
-  })
+  }
+  bind('#scMaxSize', 'maxSize', 'num')
+  bind('#scMaxFps', 'maxFps', 'num')
+  bind('#scBitRate', 'bitRate', 'num')
+  bind('#scNoAudio', 'noAudio', 'bool')
+  bind('#scFullscreen', 'fullscreen', 'bool')
+  bind('#scAlwaysOnTop', 'alwaysOnTop', 'bool')
+  bind('#scTurnOff', 'turnScreenOff', 'bool')
+  bind('#scRecord', 'record', 'bool')
+  bind('#scOwnAdb', 'useOwnAdb', 'bool')
+  const mir = $('#scMirror')
+  if (mir) {
+    mir.addEventListener('change', () => save({ mirror: mir.value.trim() }))
+  }
+
+  const dl = $('#scDownload')
+  if (dl) {
+    dl.addEventListener('click', async () => {
+      if (scState.busy) return
+      scState.busy = true
+      dl.disabled = true
+      const cancel = $('#scCancel')
+      if (cancel) cancel.classList.remove('hidden')
+      scShowProgress({ phase: 'meta' })
+      const r = await api.scrcpy.download()
+      scState.busy = false
+      if (cancel) cancel.classList.add('hidden')
+      if (!r.ok) {
+        scShowProgress({ phase: 'error', error: r.error })
+        return toast('下载失败：' + r.error, 'error')
+      }
+      toast(`scrcpy v${r.data.version} 已就绪（${scFmtBytes(r.data.size)}）`)
+      await openScrcpy()
+      scrcpySync()
+    })
+  }
+  const cancelBtn = $('#scCancel')
+  if (cancelBtn) cancelBtn.addEventListener('click', () => api.scrcpy.cancel())
+
+  const pick = $('#scPick')
+  if (pick) {
+    pick.addEventListener('click', async () => {
+      const r = await api.scrcpy.pick()
+      if (!r.ok) return toast('选择失败：' + r.error, 'error')
+      if (r.data.canceled) return
+      toast('已指定：' + r.data.info.path)
+      await openScrcpy()
+      scrcpySync()
+    })
+  }
+  const openDir = $('#scOpenDir')
+  if (openDir) {
+    openDir.addEventListener('click', async () => {
+      const r = await api.scrcpy.openDir()
+      if (!r.ok) toast('打不开目录：' + r.error, 'error')
+    })
+  }
+  const reset = $('#scReset')
+  if (reset) {
+    reset.addEventListener('click', async () => {
+      const r = await api.scrcpy.resetPath()
+      if (!r.ok) return toast('恢复失败：' + r.error, 'error')
+      toast('已改回自动查找')
+      await openScrcpy()
+      scrcpySync()
+    })
+  }
+  const rm = $('#scRemove')
+  if (rm) {
+    rm.addEventListener('click', async () => {
+      const r = await api.scrcpy.remove()
+      if (!r.ok) return toast('删除失败：' + r.error, 'error')
+      toast('已删除下载的 scrcpy')
+      await openScrcpy()
+      scrcpySync()
+    })
+  }
+  const start = $('#scStart')
+  if (start) {
+    start.addEventListener('click', async () => {
+      const d = requireOnline()
+      if (!d) return
+      const r = await api.mirror.scrcpyLaunch(d.serial)
+      if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
+      toast('scrcpy 窗口已拉起（pid ' + r.data.pid + '）')
+      mirrorLog('scrcpy 启动：' + r.data.args.join(' '))
+    })
+  }
 }
 
 function mirrorOnShow() {
   applyMirrorScale()
   if (!mirror.on && state.current) setMirrorStat('未开始')
+  // 切回来时刷新一下图标状态（可能在抽屉里刚下载/指定过）
+  scrcpySync()
 }
 
 // ============================================================ P2 工具（录屏 / 压测 / UI / 存储 / 电池 / 开关 / 报告）
@@ -5223,6 +5443,10 @@ function bindUI() {
   $('#btnCmdLog').addEventListener('click', openCmdLog)
   $('#btnHelp').addEventListener('click', openHelp)
   $('#btnHistory').addEventListener('click', openHistory)
+  // scrcpy 下载进度：抽屉开着就实时刷新进度条
+  api.scrcpy.onProgress((p) => {
+    if (utilOpen() && $('#scProgress')) scShowProgress(p)
+  })
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {

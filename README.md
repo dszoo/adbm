@@ -8,7 +8,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * 拖一个 `.apk` 到设备列表或投屏画面，松手即装
 
-* 投屏走截图流（免装 scrcpy），要 30 帧以上可外挂 scrcpy
+* 投屏走截图流（免装 scrcpy），要高帧率 / 低延迟点工具栏的 scrcpy 图标，可在里面直接下载官方版本
 
 * 录屏 / Monkey 压测 / UI 层级拾取 / 存储 Top / 电池详情 / 快捷开关 / 一键测试报告
 
@@ -105,13 +105,15 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * **后台模拟器的画面也在这里**：模拟器页以「后台启动」拉起后（不弹模拟器窗口、不弹命令行黑框），起来就自动切到本页并开始取帧
 
-* 高帧率（可选）：检测 `settings.scrcpyPath` 或随包 `resources\scrcpy\scrcpy.exe`，点「scrcpy 高帧率」拉起独立窗口（画面交互交给 scrcpy，本页停止取帧）
+* scrcpy（工具栏最右侧的手机图标）：点开右侧抽屉，能下载官方最新版、指定本机已有的 exe、调投屏参数并直接拉起窗口。图标底部小圆点表示状态：灰=没有、绿=可用、黄=不完整（只找到 exe、缺 `scrcpy-server`）
 
-> 为什么不是真推流：内置 scrcpy-server（H.264 + WebCodecs）能到 30–60 帧，但要往手机塞 
->
-> `scrcpy-server.jar`
->
-> 、自己实现 socket 协议与关键帧丢弃。当前按「够测试用、零外部依赖」取舍。
+> 查找顺序是「手动指定 → 已下载（`%APPDATA%\ADB 手机管家\scrcpy\v<版本>`）→ 随包 `resources\scrcpy` → 系统 PATH」，抽屉里会显示当前用的是哪一个来源。
+
+> 下载只认官方仓库 `Genymobile/scrcpy` 的 release，按 `SHA256SUMS.txt` 校验后解压，只保留最新一份；直连 GitHub 失败会自动走内置加速前缀，也可以自己在抽屉里填加速地址。
+
+> 启动时默认把 `ADB` 环境变量指向本工具用的 adb，避免 scrcpy 自带 adb 和 SDK 的 adb 抢 5037 端口、两边看到的设备不一致；不需要可以在抽屉里关掉。
+
+> 为什么不内置真推流：要自己往手机塞 `scrcpy-server.jar`、实现 socket 协议与关键帧丢弃。内置的截图流按「够测试用、零外部依赖」取舍，要高帧率就交给 scrcpy。
 
 ### 5. 截图
 
@@ -229,7 +231,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * **一键诊断**：adb 路径是否存在、版本、`start-server`、5037 端口监听、在线 / 未授权设备、指令往返延迟、push 通道；结果按「好 / 注意 / 有问题」三色显示并给建议
 
-* **设置抽屉**：启动自动重连、截图目录、应用页默认筛选、性能采样间隔、scrcpy 路径、配置文件位置（打开目录 / 恢复默认）
+* **设置抽屉**：启动自动重连、截图目录、应用页默认筛选、性能采样间隔、配置文件位置（打开目录 / 恢复默认）；scrcpy 的位置与参数不在这里，走投屏页那个图标按钮
 
 * **快捷键**：`Ctrl+1…9` 切页、`F5` 刷新当前页、`Ctrl+Shift+S` 截屏、`Ctrl+K` 命令日志、`Ctrl+D` 诊断、`Ctrl+,` 设置、`F1` 快捷键表、`Esc` 逐层关闭（右键菜单 → 应用抽屉 → 工具抽屉）
 
@@ -297,7 +299,7 @@ git push origin v0.4.0     # 推 tag 即触发：打包 + 建 draft Release
 | 触发   | 推 `v*` tag → 打包 + 直接发布正式 Release；或在 Actions 页面手动 Run workflow → 只出构建产物                                                                                 |
 | 产出   | NSIS 安装包 `ADBManager-<版本>-Setup.exe`、便携版 `ADBManager-<版本>-Portable.exe`，同时作为 Artifacts 保留 30 天                                                             |
 | 版本号  | 以 tag 为准，工作流会写回 `package.json` 再打包；手动构建则沿用现有版本号                                                                                                           |
-| 随包资源 | `resources\platform-tools`、`resources\aapt2` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；scrcpy 仍可选，放 `resources\scrcpy\` 或在设置里指路径 |
+| 随包资源 | `resources\platform-tools`、`resources\aapt2` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；scrcpy 默认不随包（解压后约 26 MB，会让安装包多约 11 MB），需要离线可用时放 `resources\scrcpy\`，否则在投屏页图标里下载 |
 | 签名   | 没有证书，安装时 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行                                                                                                              |
 
 工作流文件：`.github\workflows\release-windows.yml`。
@@ -396,6 +398,7 @@ AdbManager/
 │  │  ├─ appmeta.js    应用中文名与图标（aapt2 + 只读 APK 关键段 + 本地缓存）
 │  │  ├─ emulator.js   模拟器（AVD）发现、启停、删除
 │  │  ├─ transfer.js   上传/下载队列（并发、进度、取消、重试）
+│  │  ├─ scrcpy.js     scrcpy 定位/版本识别/下载校验/参数拼装/启动
 │  │  ├─ ipc.js        渲染进程与主进程的接口
 │  │  └─ store.js      配置与已保存无线设备（JSON 持久化）
 │  ├─ preload/index.js contextBridge 安全桥
@@ -403,7 +406,7 @@ AdbManager/
 ├─ resources/
 │  ├─ platform-tools/adb.exe   随包 adb
 │  ├─ aapt2/aapt2.exe          随包 aapt2（解析应用名/图标/APK 元信息）
-│  └─ scrcpy/                  （可选）放 scrcpy.exe 后投屏页可直接拉起
+│  └─ scrcpy/                  （可选）想离线内置就把解压后的 scrcpy 放这里，整体约 26 MB
 ├─ scripts/            联调与自检脚本（见下）
 ├─ .github/workflows/release-windows.yml   推 tag 出 Windows 安装包
 ├─ 启动开发版.bat       菜单式启动脚本（GBK）
@@ -424,7 +427,7 @@ AdbManager/
 
 * 无线链路慢时截图 5–10 秒（1080×2400、USB 约 1 秒）
 
-* 投屏是截图流，滑动拖影明显；要流畅请配 scrcpy
+* 投屏是截图流，滑动拖影明显；要流畅点工具栏的 scrcpy 图标，下载一份官方 scrcpy 拉起独立窗口
 
 * 手机 → 电脑剪贴板需要 root 或装辅助 App，没做
 
@@ -475,7 +478,7 @@ $env:ADBTOOL_EMUCHECK='1'
 
 # 只看文件页：上传后自动刷新 / 落盘保留扩展名 / 重命名弹窗 / 本机行拖到手机栏 /
 # 双击目录进入 / 悬停缩略图 / 本机删除（文件进回收站、目录拒删）/ 常用位置标签 /
-# 应用列表「⋯」跟踪性能 / 跟踪日志 / 手机预览抽屉，约 55 秒
+# 应用列表「⋯」跟踪性能 / 跟踪日志 / 手机预览抽屉 / scrcpy 图标与设置抽屉（不联网），约 55 秒
 # 日志 %TEMP%\adbtool-fscheck.log，截图 %TEMP%\adbtool-st-fs.png
 # （会在手机上建 /sdcard/adbtool-fscheck 当试验目录，跑完可自行删；
 #   跟踪那一步会启动列表里第一个应用，中途会自己停掉）

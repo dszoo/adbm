@@ -145,9 +145,20 @@ contextBridge.exposeInMainWorld('api', {
     swipe: (serial, p) => invoke('mirror:swipe', serial, p),
     key: (serial, key) => invoke('mirror:key', serial, key),
     text: (serial, text) => invoke('mirror:text', serial, text),
-    scrcpyInfo: () => invoke('mirror:scrcpyInfo'),
-    scrcpyPick: () => invoke('mirror:scrcpyPick'),
     scrcpyLaunch: (serial, opts) => invoke('mirror:scrcpyLaunch', serial, opts)
+  },
+
+  // scrcpy 管理（定位 / 下载 / 参数）
+  scrcpy: {
+    info: () => invoke('scrcpy:info'),
+    pick: () => invoke('scrcpy:pick'),
+    resetPath: () => invoke('scrcpy:resetPath'),
+    openDir: () => invoke('scrcpy:openDir'),
+    download: () => invoke('scrcpy:download'),
+    cancel: () => invoke('scrcpy:cancel'),
+    remove: () => invoke('scrcpy:remove'),
+    saveOpts: (patch) => invoke('scrcpy:saveOpts', patch),
+    onProgress: (cb) => on('scrcpy:progress', cb)
   },
 
   // 录屏
