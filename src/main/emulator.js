@@ -420,4 +420,65 @@ async function saveConfig(name, patch) {
   return { name: avd, dir }
 }
 
-module.exports = { info, setSdkPath, list, detail, start, stop, remove, saveConfig, avdHome, sdkPath, emulatorExe }
+/** 找 sdkmanager：cmdline-tools/latest 优先，其次老 tools 目录 */
+function sdkManagerExe() {
+  const sdk = sdkPath()
+  if (!sdk) return null
+  const cands = [
+    path.join(sdk, 'cmdline-tools', 'latest', 'bin', 'sdkmanager.bat'),
+    path.join(sdk, 'cmdline-tools', 'bin', 'sdkmanager.bat'),
+    path.join(sdk, 'tools', 'bin', 'sdkmanager.bat')
+  ]
+  for (const p of cands) if (isFile(p)) return { p, sdk }
+  return null
+}
+
+/**
+ * 打开 sdkmanager。
+ * 现在 cmdline-tools 的 sdkmanager 只有命令行、没有 --gui（实测新版传 --gui 只回一句 Unknown argument），
+ * 所以开一个独立控制台窗口：先列一遍已装/可装组件，用户可以直接在里面敲 install / --licenses。
+ * 注意：Electron 主进程没有控制台，直接 spawn 控制台程序不会有窗口，必须借 cmd 的 start 开新控制台。
+ */
+function openSdkManager() {
+  const found = sdkManagerExe()
+  if (!found) {
+    throw new Error('这个 SDK 里没找到 sdkmanager（需要 cmdline-tools/latest/bin），可以用「选择目录」换个 SDK')
+  }
+  const env = { ...process.env, ANDROID_SDK_ROOT: found.sdk, ANDROID_HOME: found.sdk }
+  const bat = path.join(os.tmpdir(), 'adbm-sdkmanager.bat')
+  const body =
+    '@echo off\r\n' +
+    'chcp 65001 >nul\r\n' +
+    'title Android SDK Manager\r\n' +
+    `set "ANDROID_SDK_ROOT=${found.sdk}"\r\n` +
+    `set "ANDROID_HOME=${found.sdk}"\r\n` +
+    `echo SDK: ${found.sdk}\r\n` +
+    'echo.\r\n' +
+    `"${found.p}" --list\r\n` +
+    'echo.\r\n' +
+    'echo 装组件： sdkmanager --install "platforms;android-35"\r\n' +
+    'echo 已装清单： sdkmanager --list_installed\r\n' +
+    // 末尾给一个 shell，窗口不会一跑完就关，可以接着敲命令
+    'cmd /k\r\n'
+  fs.writeFileSync(bat, body, 'utf8')
+  const cmdExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+  const c = spawn(cmdExe, ['/c', 'start', '', bat], { cwd: found.sdk, env, detached: true, stdio: 'ignore' })
+  c.unref()
+  return { mode: 'console', cmd: found.p }
+}
+
+module.exports = {
+  info,
+  setSdkPath,
+  list,
+  detail,
+  start,
+  stop,
+  remove,
+  saveConfig,
+  avdHome,
+  sdkPath,
+  emulatorExe,
+  sdkManagerExe,
+  openSdkManager
+}

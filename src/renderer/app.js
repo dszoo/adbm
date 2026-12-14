@@ -5364,6 +5364,11 @@ function renderEmus() {
   }
   const stopAll = $('#emuStopAll')
   if (stopAll) stopAll.disabled = !running
+  // SDK 路径右侧的两个图标：没路径时没法复制、也找不到 sdkmanager
+  const sdkCopy = $('#emuSdkCopy')
+  if (sdkCopy) sdkCopy.disabled = !state.emu.sdk
+  const sdkMgr = $('#emuSdkManager')
+  if (sdkMgr) sdkMgr.disabled = !state.emu.sdk
 
   if (!list.length) {
     box.innerHTML = state.emu.error
@@ -5770,6 +5775,20 @@ function bindEmu() {
   $('#emuStopAll').addEventListener('click', emuStopAll)
   $('#emuSdk').addEventListener('click', () => {
     if (!state.emu.sdk) emuPickSdk()
+  })
+  $('#emuSdkCopy').addEventListener('click', () => {
+    const p = ($('#emuSdk').value || '').trim()
+    if (!p) return toast('还没有检测到 SDK 路径', 'error')
+    copyText(p, 'SDK 路径已复制')
+  })
+  $('#emuSdkManager').addEventListener('click', async () => {
+    const btn = $('#emuSdkManager')
+    if (btn.disabled) return
+    btn.disabled = true
+    const r = await api.emu.sdkManager()
+    btn.disabled = false
+    if (!r.ok) return toast('打开 sdkmanager 失败：' + r.error, 'error')
+    toast('已打开 sdkmanager（命令行窗口，可直接敲 install / list_installed）', 'success')
   })
   $('#emuList').addEventListener('contextmenu', (e) => {
     if (e.target.closest('.emu-item')) return

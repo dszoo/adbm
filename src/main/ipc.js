@@ -716,6 +716,8 @@ function register(win) {
     return i.sdkPath
   })
 
+  handle('emu:sdkManager', async () => emulator.openSdkManager())
+
   // ---------------------------------------------------------- 杂项
   handle('shell:openPath', async (_e, p) => {
     const r = await shell.openPath(p)
