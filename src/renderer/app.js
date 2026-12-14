@@ -458,17 +458,28 @@ function renderDevices() {
     const serial = el.dataset.serial
     el.addEventListener('click', () => selectDevice(serial))
 
-    // 拖 APK 到这个设备上直接安装
+    // 拖 APK 到这个设备上直接安装；非 APK 的文件不接受
     el.addEventListener('dragover', (e) => {
       if (!dropHasFiles(e)) return
+      if (dragApkVerdict(e) === false) {
+        // 明确不是 APK：不给放置态、不弹安装提示，光标显示禁止
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+        el.classList.remove('drop-target')
+        return
+      }
       e.preventDefault()
       e.stopPropagation()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
       el.classList.add('drop-target')
       const d = deviceBySerial(serial)
       const ready = d && d.state === 'device'
-      $('#dropHintTitle').textContent = ready ? `松手安装到 ${d.model || serial}` : '这台设备当前不可用'
-      $('#dropHintSub').textContent = d ? (d.addr || serial) + (ready ? '' : ' · ' + (STATE_TEXT[d.state] || d.state)) : ''
+      const suffixed = dragApkVerdict(e) === null
+      $('#dropHintTitle').textContent = ready
+        ? `松手安装${suffixed ? ' APK ' : ''}到 ${d.model || serial}`
+        : '这台设备当前不可用'
+      $('#dropHintSub').textContent = d
+        ? (d.addr || serial) + (ready ? (suffixed ? ' · 仅 .apk / .apks / .xapk 会被安装' : '') : ' · ' + (STATE_TEXT[d.state] || d.state))
+        : ''
       $('#dropHint').classList.remove('hidden')
     })
     el.addEventListener('dragleave', () => el.classList.remove('drop-target'))
@@ -479,7 +490,9 @@ function renderDevices() {
       el.classList.remove('drop-target')
       document.body.classList.remove('file-drop-active')
       $('#dropHint').classList.add('hidden')
-      await installTo(serial, pathsFromFileList(e.dataTransfer.files))
+      const paths = pathsFromFileList(e.dataTransfer.files).filter(isApkPath)
+      if (!paths.length) return toast(NOT_APK_TIP, 'warn')
+      await installTo(serial, paths)
     })
   })
 }
@@ -1842,6 +1855,31 @@ function dropHasFiles(e) {
   return types.includes('Files')
 }
 
+/**
+ * 拖拽悬停阶段浏览器处于「保护模式」：拿不到文件名，只有 items[i].type（MIME）可用。
+ * true = 确定是 APK 一类；false = 确定不是（图片/视频/文档/可执行文件…）；null = 判断不了
+ * （从资源管理器直接拖进来的文件多数是 null，那就等松手时再看扩展名）
+ */
+const APK_LIKE_MIME = /android\.package|java-archive|zip|octet-stream/
+function dragApkVerdict(e) {
+  const dt = e.dataTransfer
+  if (!dt) return null
+  const items = Array.from(dt.items || []).filter((it) => it.kind === 'file')
+  if (!items.length) return null
+  const types = items.map((it) => String(it.type || '').toLowerCase())
+  if (types.some((t) => APK_LIKE_MIME.test(t))) return true
+  if (types.every((t) => t)) return false
+  return null
+}
+
+const NOT_APK_TIP = '只有 APK（.apk / .apks / .xapk）能拖到设备上安装，其它文件请拖到「文件」页上传'
+
+/** 光标在「只收 APK」的区域（设备行 / 投屏画面）且能确定拖的不是 APK → 整窗拒绝这次放置 */
+function apkDropZoneRejects(e) {
+  const zone = e.target && e.target.closest && e.target.closest('.dev-item, #mirrorStage')
+  return !!zone && dragApkVerdict(e) === false
+}
+
 /** 把一批本地 apk 安装到指定设备，逐个执行并回报进度 */
 async function installTo(serial, paths) {
   const d = deviceBySerial(serial)
@@ -1974,6 +2012,12 @@ function bindFileDrop() {
   })
   window.addEventListener('dragover', (e) => {
     if (!dropHasFiles(e)) return
+    // 悬停在设备行上、且能确定拖的不是 APK：整个窗口都不接受这次放置（光标显示禁止）
+    if (apkDropZoneRejects(e)) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+      hideHint()
+      return
+    }
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
   })
@@ -1993,7 +2037,15 @@ function bindFileDrop() {
     }
   })
   // 防止文件被拖进窗口时跳转页面
-  window.addEventListener('dragover', (e) => e.preventDefault())
+  window.addEventListener('dragover', (e) => {
+    if (!dropHasFiles(e)) return e.preventDefault()
+    // 悬停在设备行 / 投屏画面上、且能确定不是 APK：放行到默认行为（上面那次已判定不接受）
+    if (apkDropZoneRejects(e)) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+      return
+    }
+    e.preventDefault()
+  })
   window.addEventListener('drop', (e) => e.preventDefault())
 }
 
@@ -4346,9 +4398,14 @@ function bindMirror() {
     })
   })
 
-  // 把 APK 拖到画面上 = 直接装
+  // 把 APK 拖到画面上 = 直接装；非 APK 不接受
   stage.addEventListener('dragover', (e) => {
     if (!dropHasFiles(e)) return
+    if (dragApkVerdict(e) === false) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none'
+      stage.classList.remove('drop-target')
+      return
+    }
     e.preventDefault()
     e.stopPropagation()
     stage.classList.add('drop-target')
@@ -4361,8 +4418,10 @@ function bindMirror() {
     stage.classList.remove('drop-target')
     document.body.classList.remove('file-drop-active')
     $('#dropHint').classList.add('hidden')
+    const paths = pathsFromFileList(e.dataTransfer.files).filter(isApkPath)
+    if (!paths.length) return toast(NOT_APK_TIP, 'warn')
     if (!mirror.on) return toast('先开始投屏再拖 APK', 'error')
-    await installTo(mirror.serial, pathsFromFileList(e.dataTransfer.files))
+    await installTo(mirror.serial, paths)
   })
 
   // 虚拟按键
