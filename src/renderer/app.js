@@ -1355,6 +1355,7 @@ function renderApps() {
         if (a === 'more') {
           showMenu(e, [
             { label: '跟踪性能（跳到性能页）', onClick: () => appTrackFrom(pkg) },
+            { label: '跟踪日志（跳到 Logcat）', onClick: () => appLogFrom(pkg) },
             { label: '导出 APK', onClick: () => exportApk(pkg) },
             { label: '复制包名', onClick: () => copyText(pkg) },
             { label: '卸载', danger: true, onClick: () => appAct(pkg, 'uninstall', '卸载') },
@@ -3149,6 +3150,25 @@ function appTrackBtnSync() {
     start.textContent = running ? '跟踪中…' : '开始跟踪'
   }
   if (stop) stop.disabled = !running
+}
+
+/** 应用列表里点「跟踪日志」：跳到 Logcat 页，只抓这个包的日志 */
+async function appLogFrom(pkg) {
+  const d = requireOnline()
+  if (!d) return
+  if (!pkg) return
+  const label = nameOf(pkg) || pkg
+  switchTab('logcat')
+  const inp = $('#logPkg')
+  if (inp) inp.value = pkg
+  // 已经在抓别的（或全部）就先把上一轮停掉，免得两条日志流混在一起
+  if (state.log.running) await stopLogcat(true)
+  const pr = await api.logcat.pidOf(d.serial, pkg)
+  if (!pr.ok || !pr.data) {
+    return toast(`${label} 没在运行，先启动应用再跟踪日志`, 'error')
+  }
+  toast(`跳到日志页，只抓 ${label}（pid ${pr.data}）`, '')
+  await startLogcat()
 }
 
 async function appTrackStart() {

@@ -810,6 +810,55 @@ async function runFsCheck() {
       )
     )
 
+    // 9b) 应用列表「⋯」里跟踪日志：跳 Logcat + 填包名 + 只抓该进程
+    const logPkg = (track && track.pkg) || ''
+    if (logPkg) {
+      await exec(`api.apps.action(state.current, ${JSON.stringify(logPkg)}, 'launch')`)
+      await sleep(2500)
+    }
+    const logTrack = await exec(
+      `(async function(){
+        const pkg = ${JSON.stringify(logPkg)}
+        if (!pkg) return { err: 'no-pkg' }
+        switchTab('apps')
+        const row = document.querySelector('#appList .app-row[data-pkg="' + pkg + '"]')
+        if (!row) return { err: 'no-row' }
+        const more = row.querySelector('.app-acts button[data-a="more"]')
+        more.click()
+        const items = Array.from(document.querySelectorAll('.ctx-menu button')).map((b) => b.textContent)
+        hideMenu()
+        if (!items.includes('跟踪日志（跳到 Logcat）')) return { err: 'no-log-item', items }
+        await appLogFrom(pkg)
+        await new Promise((r) => setTimeout(r, 2500))
+        const res = {
+          tab: state.tab,
+          pkg,
+          input: document.querySelector('#logPkg').value,
+          running: state.log.running,
+          pid: state.log.pid,
+          lines: state.log.raw.length,
+          startDisabled: document.querySelector('#btnLogStart').disabled,
+          items
+        }
+        await stopLogcat(true)
+        res.afterStartDisabled = document.querySelector('#btnLogStart').disabled
+        return res
+      })()`
+    )
+    say('APP_LOG', logTrack)
+    say(
+      'APP_LOG_OK',
+      !!(
+        logTrack &&
+        logTrack.tab === 'logcat' &&
+        logTrack.input === logTrack.pkg &&
+        logTrack.running === true &&
+        logTrack.pid &&
+        logTrack.startDisabled === true &&
+        logTrack.afterStartDisabled === false
+      )
+    )
+
     // 10) 手机文件预览：副标题不能是 HTML，正文里得有 img
     await exec(
       `previewRemote({ name: ${JSON.stringify(renamed)}, path: ${JSON.stringify(remoteDir + '/' + renamed)} })`
