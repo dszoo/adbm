@@ -60,6 +60,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 - 硬键：返回 / Home / 最近任务 / 电源 / 音量± / 静音 / 唤醒
 - 文本：`input text` 只吃 ASCII，中文会被剔除并提示改用手机输入法；「电脑剪贴板 → 手机」一键发送
 - 把 `.apk` 拖到画面里直接安装
+- **后台模拟器的画面也在这里**：模拟器页以「后台启动」拉起后（不弹模拟器窗口、不弹命令行黑框），起来就自动切到本页并开始取帧
 - 高帧率（可选）：检测 `settings.scrcpyPath` 或随包 `resources\scrcpy\scrcpy.exe`，点「scrcpy 高帧率」拉起独立窗口（画面交互交给 scrcpy，本页停止取帧）
 
 > 为什么不是真推流：内置 scrcpy-server（H.264 + WebCodecs）能到 30–60 帧，但要往手机塞 `scrcpy-server.jar`、自己实现 socket 协议与关键帧丢弃。当前按「够测试用、零外部依赖」取舍。
@@ -110,8 +111,9 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 - **SDK 目录**：选一次记住（存 `settings.json` 的 `sdkPath`），之后自动识别；没选过时按 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`%LOCALAPPDATA%\Android\Sdk`、`D:\Env\Windows\android\sdk` 以及当前 adb 路径反推的顺序找
 - **AVD 来源**：读 `%USERPROFILE%\.android\avd\*.ini` 与各自的 `config.ini`（同时支持 `ANDROID_AVD_HOME`、`ANDROID_USER_HOME`），拿到显示名、API 与变体、ABI、分辨率、内存、CPU 核数、数据分区、GPU 模式
 - **运行状态**：拿 `adb devices` 里的 `emulator-NNNN` 逐个 `adb -s <serial> emu avd name` 反查 AVD 名，所以「运行中 / 未启动」和序列号都是真实状态，5 秒刷一次
-- **启动方式**：普通启动 / 冷启动（`-no-snapshot-load`）/ 无窗口（`-no-window`）/ 清除数据启动（`-wipe-data`）。用独立进程拉起 `emulator.exe`，关掉本工具不影响模拟器继续跑
-- **右键菜单**：启动、冷启动、无窗口启动、清除数据启动、停止、重启、设备详情、打开 AVD 目录、复制 AVD 名称、复制启动命令、删除这个模拟器（不可恢复，二次确认）
+- **启动方式**：默认**后台启动**（工具栏「后台启动」勾选，存 `settings.json` 的 `emuHeadless`）——`-no-window` 拉起，不弹模拟器窗口、也不弹命令行黑框，起来之后自动切到「投屏」页并开始取帧，画面就在标签页里看；取消勾选或走右键「启动（弹模拟器窗口）」才弹模拟器自己的窗口
+- **其它启动变体**：冷启动（`-no-snapshot-load`）、清除数据启动（`-wipe-data`）。一律用独立进程拉起 `emulator.exe`（`windowsHide` 隐藏控制台），关掉本工具不影响模拟器继续跑
+- **右键菜单**：启动（后台，用投屏看）、启动（弹模拟器窗口）、冷启动、清除数据启动、停止、重启、在投屏页打开、设备详情、打开 AVD 目录、复制 AVD 名称、复制启动命令、删除这个模拟器（不可恢复，二次确认）
 - **面板右键**：重新扫描、选择 SDK 目录、打开 SDK 目录、打开 AVD 目录、全部停止（N）、复制 AVD 目录、刷新设备列表
 - 停在「模拟器」页且没有任何设备连接时，主区域不会退回空态，可以直接从空态点「打开模拟器列表」进来
 
@@ -280,6 +282,14 @@ $env:ADBTOOL_SELFTEST='1'
 # 日志 %TEMP%\adbtool-emucheck.log，截图 %TEMP%\adbtool-st-emus.png
 $env:ADBTOOL_EMUCHECK='1'
 & .\node_modules\electron\dist\electron.exe .
+# 追加 $env:ADBTOOL_EMUBOOT='1' 会真点一次「启动」，验证无窗口启动后自动切到投屏页
+# （截图 %TEMP%\adbtool-st-emu-mirror.png，需 2 分钟左右）
+
+# 命令行验模拟器数据层（不开界面）
+node scripts\check-emu.js                       # 列 SDK 与 AVD
+node scripts\check-emu.js --start Pixel_6       # 后台（-no-window）启动并等 adb 认出
+node scripts\check-emu.js --start Pixel_6 --window   # 带模拟器窗口启动
+node scripts\check-emu.js --stop Pixel_6
 
 # 数据解析
 node scripts\probe.js

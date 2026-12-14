@@ -234,26 +234,31 @@ function detail(name) {
 }
 
 /**
- * 启动：mode = 'normal' | 'cold'（不加载快照）| 'wipe'（清数据，慎用）
- * 用独立进程拉起，关掉本工具不影响模拟器运行。
+ * 启动模拟器。opts = { headless, cold, wipe }，兼容旧的字符串写法
+ *   headless: 不弹模拟器窗口（-no-window），画面用「投屏」页看
+ *   cold: 不加载快照（-no-snapshot-load）
+ *   wipe: 清数据启动（-wipe-data）
+ * 用独立进程拉起并 windowsHide，避免多弹一个命令行窗口；关掉本工具不影响模拟器运行。
  */
-function start(name, mode) {
+function start(name, opts) {
   const avd = safeName(name)
   const exe = emulatorExe()
   if (!exe) throw new Error('没找到 emulator.exe，先选择 Android SDK 根目录')
+  const o = typeof opts === 'string' ? { headless: opts === 'headless', cold: opts === 'cold', wipe: opts === 'wipe' } : opts || {}
   const args = ['-avd', avd]
-  if (mode === 'cold') args.push('-no-snapshot-load')
-  if (mode === 'wipe') args.push('-wipe-data')
-  if (mode === 'headless') args.push('-no-window')
+  if (o.cold) args.push('-no-snapshot-load')
+  if (o.wipe) args.push('-wipe-data')
+  if (o.headless) args.push('-no-window')
   const child = spawn(exe, args, {
     cwd: path.dirname(exe),
     detached: true,
     stdio: 'ignore',
-    windowsHide: false,
+    // emulator.exe 是控制台子系统程序，不加这个每启动一次就多一个黑框命令行窗口
+    windowsHide: true,
     env: { ...process.env, ANDROID_SDK_ROOT: sdkPath() }
   })
   child.unref()
-  return { name: avd, pid: child.pid, args, mode: mode || 'normal' }
+  return { name: avd, pid: child.pid, args, headless: !!o.headless, cold: !!o.cold, wipe: !!o.wipe }
 }
 
 async function stop(name) {

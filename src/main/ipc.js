@@ -592,7 +592,7 @@ function register(win) {
 
   handle('emu:detail', async (_e, name) => emulator.detail(name))
 
-  handle('emu:start', async (_e, name, mode) => emulator.start(name, mode))
+  handle('emu:start', async (_e, name, opts) => emulator.start(name, opts))
 
   handle('emu:stop', async (_e, name) => emulator.stop(name))
 

@@ -190,7 +190,7 @@ contextBridge.exposeInMainWorld('api', {
     setSdk: (p) => invoke('emu:setSdk', p),
     list: () => invoke('emu:list'),
     detail: (name) => invoke('emu:detail', name),
-    start: (name, mode) => invoke('emu:start', name, mode),
+    start: (name, opts) => invoke('emu:start', name, opts),
     stop: (name) => invoke('emu:stop', name),
     remove: (name) => invoke('emu:remove', name),
     reveal: (name) => invoke('emu:reveal', name),

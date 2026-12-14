@@ -1,8 +1,9 @@
 'use strict'
 
 // 模拟器页数据层自检：不开界面，直接验 SDK 识别 / AVD 解析 / 启停。
-//   node scripts\check-emu.js                 列出 SDK 与 AVD
-//   node scripts\check-emu.js --start Pixel_6  启动并等到 adb 认出（最多 150 秒）
+//   node scripts\check-emu.js                  列出 SDK 与 AVD
+//   node scripts\check-emu.js --start Pixel_6  后台启动（-no-window）并等到 adb 认出
+//   node scripts\check-emu.js --start Pixel_6 --window   带模拟器窗口启动
 //   node scripts\check-emu.js --stop Pixel_6   停掉
 //   node scripts\check-emu.js --detail Pixel_6 打印 config.ini 摘要
 
@@ -32,8 +33,8 @@ async function main() {
 
   const startName = flag('--start')
   if (startName) {
-    const r = emu.start(startName, 'normal')
-    console.log('已拉起 pid=' + r.pid + ' args=' + r.args.join(' '))
+    const r = emu.start(startName, { headless: !args.includes('--window'), cold: args.includes('--cold') })
+    console.log('已拉起 pid=' + r.pid + ' headless=' + r.headless + ' args=' + r.args.join(' '))
     for (let i = 0; i < 50; i++) {
       await sleep(3000)
       const list = await emu.list()

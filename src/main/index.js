@@ -466,7 +466,7 @@ async function runEmuCheck() {
     say(
       'EMU_LIST',
       await exec(
-        "({ items: document.querySelectorAll('#emuList .emu-item').length, count: document.querySelector('#emuCount').textContent, sdk: document.querySelector('#emuSdk').value, where: document.querySelector('#emuWhere').textContent, running: document.querySelectorAll('#emuList .emu-item.running').length, paneHidden: document.querySelector('#devicePane').classList.contains('hidden'), mainHidden: document.querySelector('#mainEmpty').classList.contains('hidden'), devs: state.devices.length })"
+        "({ items: document.querySelectorAll('#emuList .emu-item').length, count: document.querySelector('#emuCount').textContent, sdk: document.querySelector('#emuSdk').value, where: document.querySelector('#emuWhere').textContent, running: document.querySelectorAll('#emuList .emu-item.running').length, headless: document.querySelector('#emuHeadless') ? document.querySelector('#emuHeadless').checked : 'no-el', paneHidden: document.querySelector('#devicePane').classList.contains('hidden'), mainHidden: document.querySelector('#mainEmpty').classList.contains('hidden'), devs: state.devices.length })"
       )
     )
     const menu = await exec(
@@ -474,6 +474,27 @@ async function runEmuCheck() {
     )
     say('EMU_MENU', menu)
     await exec("hideMenu()")
+    // 定向验证「后台启动 → 自动切投屏页」：ADBTOOL_EMUBOOT=1 时真点一次启动，最多等 150 秒
+    if (process.env.ADBTOOL_EMUBOOT === '1') {
+      const clicked = await exec(
+        "(function(){const el=document.querySelector('#emuList .emu-item:not(.running)');if(!el)return 'no-idle-item';el.querySelector('button[data-act=toggle]').click();return el.dataset.name})()"
+      )
+      say('EMU_BOOT_CLICK', clicked)
+      let seen = null
+      for (let i = 0; i < 50; i++) {
+        await sleep(3000)
+        seen = await exec(
+          "({tab: state.tab, devs: state.devices.map(d=>d.serial+':'+d.state), img: document.querySelector('#mirrorImg') ? !document.querySelector('#mirrorImg').classList.contains('hidden') : 'no-img', src: (document.querySelector('#mirrorImg')||{}).src ? String(document.querySelector('#mirrorImg').src).slice(-46) : ''})"
+        )
+        if (seen.tab === 'mirror' && seen.img === true) break
+      }
+      say('EMU_BOOT_RESULT', seen)
+      await sleep(4000)
+      const shot2 = await win.webContents.capturePage()
+      const p2 = path.join(app.getPath('temp'), 'adbtool-st-emu-mirror.png')
+      fs.writeFileSync(p2, shot2.toPNG())
+      say('EMU_BOOT_SHOT', p2)
+    }
     const wire = await exec(
       "(function(){const b=document.querySelector('#btnOpenEmus');const c=document.querySelector('#emuList');c.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:300,clientY:600}));const m=document.querySelector('.ctx-menu');return {btn:!!b,items:m?m.querySelectorAll('button').length:0}})()"
     )

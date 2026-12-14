@@ -75,6 +75,8 @@ const state = {
     avdHome: '',
     loading: false,
     error: '',
+    headless: true,
+    autoMirror: '',
     timer: null
   }
 }
@@ -4087,17 +4089,43 @@ async function emuLoad(opts = {}) {
   state.emu.avdHome = d.avdHome || ''
   state.emu.error = ''
   renderEmus()
+  // 后台启动的那台一旦被 adb 认出，就直接切到投屏页看画面
+  if (state.emu.autoMirror) {
+    const hit = state.emu.avds.find((a) => a.name === state.emu.autoMirror && a.running)
+    if (hit && hit.serial) {
+      state.emu.autoMirror = ''
+      await selectDevice(hit.serial)
+      switchTab('mirror')
+      toast(`${hit.display || hit.name} 已就绪，画面在投屏页`, 'success')
+      autoStartMirror(5)
+    }
+  }
   if (!silent) {
     const ok = state.emu.avds.length
     toast(ok ? `已发现 ${ok} 个模拟器` : '没找到 AVD：先在上面选择 Android SDK 根目录', ok ? 'success' : 'error')
   }
 }
 
-// 启动/停止之后模拟器要几十秒才起来，短时间内多刷几次
-function emuKickPoll() {
-  for (let i = 1; i <= 12; i++) {
+// 模拟器刚起来时系统还在开机，screencap 可能连续失败；失败就隔一会儿再自动开一次
+function autoStartMirror(tries) {
+  if (!tries) return
+  setTimeout(() => {
+    if (mirror.on) return
+    if (state.tab !== 'mirror' || !state.current) return
+    mirrorStart()
     setTimeout(() => {
-      if (state.tab === 'emus' && !state.emu.loading) emuLoad({ silent: true })
+      if (!mirror.on) autoStartMirror(tries - 1)
+    }, 9000)
+  }, 1200)
+}
+
+// 启动/停止之后模拟器要几十秒才起来，短时间内多刷几次
+// 注意：等待「后台启动 → 切投屏」时列表轮询不能因为已经跳走标签页就停掉
+function emuKickPoll(rounds = 12) {
+  for (let i = 1; i <= rounds; i++) {
+    setTimeout(() => {
+      if (state.emu.loading) return
+      if (state.tab === 'emus' || state.emu.autoMirror) emuLoad({ silent: true })
     }, i * 3000)
   }
 }
@@ -4175,12 +4203,19 @@ async function emuPickSdk() {
   toast(state.emu.emulatorPath ? 'SDK 已设定，emulator.exe 就位' : 'SDK 里没找到 emulator.exe，检查一下目录选对没', state.emu.emulatorPath ? 'success' : 'error')
 }
 
-async function emuStart(name, mode) {
+async function emuStart(name, extras) {
   const a = emuById(name)
-  const r = await api.emu.start(name, mode)
+  const opts = { headless: state.emu.headless, ...(extras || {}) }
+  const r = await api.emu.start(name, opts)
   if (!r.ok) return toast('启动失败：' + r.error, 'error')
   const label = (a && (a.display || a.name)) || name
-  toast(`${label} 正在启动，首次开机要几十秒`, 'success')
+  if (opts.headless) {
+    state.emu.autoMirror = name
+    toast(`${label} 后台启动中，起来后自动切到投屏页（不弹模拟器窗口）`, 'success')
+    emuKickPoll(45)
+    return
+  }
+  toast(`${label} 正在启动，模拟器窗口会自己弹出来`, 'success')
   emuKickPoll()
 }
 
@@ -4198,13 +4233,13 @@ async function emuRestart(name) {
   toast('正在重启，先停后起…')
   const s = await api.emu.stop(name)
   if (!s.ok) return toast('停止失败：' + s.error, 'error')
-  setTimeout(() => emuStart(name, 'cold'), 1800)
+  setTimeout(() => emuStart(name, { cold: true }), 1800)
   emuKickPoll()
 }
 
 function emuToggle(a) {
   if (a.running) emuStop(a.name)
-  else emuStart(a.name, 'normal')
+  else emuStart(a.name)
 }
 
 async function emuRemove(name) {
@@ -4266,7 +4301,7 @@ async function emuDetail(name) {
 
 function emuLaunchCmd(a) {
   const exe = state.emu.emulatorPath || 'emulator.exe'
-  return `"${exe}" -avd ${a.name}`
+  return `"${exe}" -avd ${a.name}${state.emu.headless ? ' -no-window' : ''}`
 }
 
 function emuRowMenu(evt, name) {
@@ -4274,16 +4309,20 @@ function emuRowMenu(evt, name) {
   if (!a) return
   const canStart = state.emu.sdkOk
   const items = [
-    { label: '启动', disabled: !canStart || a.running, onClick: () => emuStart(name, 'normal') },
-    { label: '冷启动（不加载快照）', disabled: !canStart || a.running, onClick: () => emuStart(name, 'cold') },
-    { label: '无窗口启动', disabled: !canStart || a.running, onClick: () => emuStart(name, 'headless') },
-    { label: '清除数据启动', danger: true, disabled: !canStart || a.running, onClick: () => {
-        if (confirm(`「${a.display || name}」的清数据启动会抹掉模拟器里所有数据，继续？`)) emuStart(name, 'wipe')
-      } },
+    { label: '启动（后台，用投屏看）', disabled: !canStart || a.running, onClick: () => emuStart(name, { headless: true }) },
+    { label: '启动（弹模拟器窗口）', disabled: !canStart || a.running, onClick: () => emuStart(name, { headless: false }) },
+    { label: '冷启动（不加载快照）', disabled: !canStart || a.running, onClick: () => emuStart(name, { headless: state.emu.headless, cold: true }) },
     { sep: true },
+    { label: '清除数据启动', danger: true, disabled: !canStart || a.running, onClick: () => {
+        if (confirm(`「${a.display || name}」的清数据启动会抹掉模拟器里所有数据，继续？`)) emuStart(name, { wipe: true })
+      } },
     { label: '停止', disabled: !a.running, onClick: () => emuStop(name) },
     { label: '重启', disabled: !a.running, onClick: () => emuRestart(name) },
     { sep: true },
+    { label: '在投屏页打开', disabled: !a.running || !a.serial, onClick: () => {
+        selectDevice(a.serial)
+        switchTab('mirror')
+      } },
     { label: '设备详情', onClick: () => emuDetail(name) },
     { label: '打开 AVD 目录', onClick: () => api.emu.reveal(name) },
     { label: '复制 AVD 名称', onClick: () => copyText(name, 'AVD 名称已复制') },
@@ -4319,6 +4358,15 @@ function bindEmu() {
     })
   }
   $('#emuPickSdk').addEventListener('click', emuPickSdk)
+  const headless = $('#emuHeadless')
+  if (headless) {
+    headless.checked = state.emu.headless !== false
+    headless.addEventListener('change', (e) => {
+      state.emu.headless = e.target.checked
+      api.settings.set('emuHeadless', e.target.checked)
+      toast(e.target.checked ? '启动模拟器时不弹窗口，画面看「投屏」页' : '启动模拟器时会弹出模拟器窗口')
+    })
+  }
   $('#emuRefresh').addEventListener('click', () => emuLoad())
   $('#emuStopAll').addEventListener('click', emuStopAll)
   $('#emuSdk').addEventListener('click', () => {
@@ -4729,6 +4777,9 @@ async function boot() {
   // 应用设置
   const s = state.settings
   $('#autoReconnect').checked = s.autoReconnect !== false
+  // 模拟器：默认后台启动（不弹模拟器窗口、不弹命令行窗口）
+  state.emu.headless = s.emuHeadless !== false
+  if ($('#emuHeadless')) $('#emuHeadless').checked = state.emu.headless
   state.appFilter = s.defaultAppFilter || 'third'
   $$('#appFilter button').forEach((b) => b.classList.toggle('active', b.dataset.f === state.appFilter))
   state.perf.interval = Number(s.perfInterval) || 2000
