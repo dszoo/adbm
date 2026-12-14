@@ -70,8 +70,8 @@ jobs:
         run: |
           ls -lh dist
           # 安装包和绿色版都必须产出，缺一个就失败
-          test -n "$(ls dist/*[0-9]-x64.exe 2>/dev/null)" || { echo "缺少 NSIS 安装包"; exit 1; }
-          test -n "$(ls dist/*绿色版*.exe 2>/dev/null)" || { echo "缺少便携版"; exit 1; }
+          test -n "$(ls dist/*-Setup.exe 2>/dev/null)" || { echo "缺少 NSIS 安装包"; exit 1; }
+          test -n "$(ls dist/*-Portable.exe 2>/dev/null)" || { echo "缺少便携版"; exit 1; }
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
@@ -94,7 +94,7 @@ jobs:
         run: |
           # 只把真实存在的文件递给 gh：* 没匹配到时会保留字面量，直接传会被 gh 当成路径
           FILES=()
-          for f in dist/*.exe dist/*.yml dist/*.blockmap; do
+          for f in dist/*.exe dist/latest*.yml dist/*.blockmap; do
             [ -f "$f" ] && FILES+=("$f")
           done
           if [ ${#FILES[@]} -eq 0 ]; then

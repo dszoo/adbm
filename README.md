@@ -293,8 +293,8 @@ git push origin v0.4.0     # 推 tag 即触发：打包 + 建 draft Release
 
 | 项    | 说明                                                                                                                                                        |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 触发   | 推 `v*` tag → 打包并建 Release（草稿态，确认能装再 Publish）；或在 Actions 页面手动 Run workflow → 只出构建产物                                                                        |
-| 产出   | NSIS 安装包 `ADB手机管家-<版本>-x64.exe`、便携版 `ADB手机管家-<版本>-绿色版.exe`，同时作为 Artifacts 保留 30 天                                                                         |
+| 触发   | 推 `v*` tag → 打包 + 直接发布正式 Release；或在 Actions 页面手动 Run workflow → 只出构建产物                                                                                 |
+| 产出   | NSIS 安装包 `ADBManager-<版本>-Setup.exe`、便携版 `ADBManager-<版本>-Portable.exe`，同时作为 Artifacts 保留 30 天                                                             |
 | 版本号  | 以 tag 为准，工作流会写回 `package.json` 再打包；手动构建则沿用现有版本号                                                                                                           |
 | 随包资源 | `resources\platform-tools`、`resources\aapt2` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；scrcpy 仍可选，放 `resources\scrcpy\` 或在设置里指路径 |
 | 签名   | 没有证书，安装时 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行                                                                                                              |

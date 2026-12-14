@@ -55,10 +55,10 @@
           ]
         }
       ],
-      "artifactName": "ADB手机管家-${version}-${arch}.${ext}"
+      "artifactName": "ADBManager-${version}-Setup.${ext}"
     },
     "portable": {
-      "artifactName": "ADB手机管家-${version}-绿色版.${ext}"
+      "artifactName": "ADBManager-${version}-Portable.${ext}"
     },
     "nsis": {
       "oneClick": false,
