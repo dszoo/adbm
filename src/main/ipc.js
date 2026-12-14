@@ -319,7 +319,9 @@ function register(win) {
     downloads: app.getPath('downloads'),
     pictures: app.getPath('pictures'),
     desktop: app.getPath('desktop'),
-    docs: app.getPath('documents')
+    docs: app.getPath('documents'),
+    music: app.getPath('music'),
+    videos: app.getPath('videos')
   }))
 
   handle('lf:list', async (_e, dir) => {

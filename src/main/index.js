@@ -741,7 +741,57 @@ async function runFsCheck() {
         delRows.some((x) => x.path === subDir && !x.ok)
     )
 
-    // 8) 手机文件预览：副标题不能是 HTML，正文里得有 img
+    // 8) 本机常用位置标签：点「下载」应跳到下载目录，并高亮对应标签
+    const quick = await exec(
+      `(async function(){
+        const labels = Array.from(document.querySelectorAll('#lfQuick .chip[data-lf]')).map((b) => b.dataset.lf)
+        const btn = document.querySelector('#lfQuick .chip[data-lf="downloads"]')
+        if (btn) btn.click()
+        await new Promise((r) => setTimeout(r, 900))
+        const on = Array.from(document.querySelectorAll('#lfQuick .chip.active')).map((b) => b.dataset.lf)
+        return { labels, path: state.lf.path, on, places: state.lfPlaces }
+      })()`
+    )
+    say('LF_QUICK', quick)
+    say(
+      'LF_QUICK_OK',
+      !!(quick && quick.labels.length >= 5 && /downloads$/i.test(String(quick.path || '').replace(/\\/g, '/')) && (quick.on || []).includes('downloads'))
+    )
+
+    // 9) 应用列表「⋯」里跟踪性能：跳性能页 + 填包名 + 真的在跟踪
+    const appsReady = await exec("(async function(){switchTab('apps');loadApps(false);return 1})()")
+    await sleep(2500)
+    const track = await exec(
+      `(async function(){
+        const row = document.querySelector('#appList .app-row')
+        if (!row) return { err: 'no-app-row' }
+        const pkg = row.dataset.pkg
+        const more = row.querySelector('.app-acts button[data-a="more"]')
+        more.click()
+        const menu = document.querySelector('.ctx-menu')
+        const items = menu ? Array.from(menu.querySelectorAll('button')).map((b) => b.textContent) : []
+        hideMenu()
+        if (!items.includes('跟踪性能（跳到性能页）')) return { err: 'no-track-item', items, pkg }
+        await appTrackFrom(pkg)
+        const res = {
+          pkg,
+          tab: state.tab,
+          tracking: state.perf.app.running,
+          tracked: state.perf.app.pkg,
+          input: document.querySelector('#perfPkg').value,
+          items
+        }
+        appTrackStop()
+        return res
+      })()`
+    )
+    say('APP_TRACK', track)
+    say(
+      'APP_TRACK_OK',
+      !!(track && track.tab === 'perf' && track.tracked === track.pkg && track.input === track.pkg && track.tracking)
+    )
+
+    // 10) 手机文件预览：副标题不能是 HTML，正文里得有 img
     await exec(
       `previewRemote({ name: ${JSON.stringify(renamed)}, path: ${JSON.stringify(remoteDir + '/' + renamed)} })`
     )
@@ -752,6 +802,8 @@ async function runFsCheck() {
     say('LV_PREVIEW', pv)
     say('LV_PREVIEW_OK', !!pv && !String(pv.sub).includes('<') && String(pv.body).includes('<img'))
     await exec('closeUtil()')
+    // 截图回到文件页，方便看本机常用位置标签
+    await exec("switchTab('files')")
 
     await sleep(1200)
     const shotPng = await win.webContents.capturePage()

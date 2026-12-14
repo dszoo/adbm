@@ -41,6 +41,7 @@ const state = {
   },
   saved: [],
   lf: { path: '', entries: [], sel: new Set(), loading: false, error: '' },
+  lfPlaces: null, // 本机常用位置（下载/桌面/文档/图片/音乐/视频/主目录），首次用到时取一次
   xf: [],
   latency: {},
   retry: {},
@@ -1353,10 +1354,11 @@ function renderApps() {
         const a = b.dataset.a
         if (a === 'more') {
           showMenu(e, [
-            { label: '卸载', danger: true, onClick: () => appAct(pkg, 'uninstall', '卸载') },
-            { label: '清除数据', danger: true, onClick: () => appAct(pkg, 'clear', '清除数据') },
+            { label: '跟踪性能（跳到性能页）', onClick: () => appTrackFrom(pkg) },
             { label: '导出 APK', onClick: () => exportApk(pkg) },
-            { label: '复制包名', onClick: () => copyText(pkg) }
+            { label: '复制包名', onClick: () => copyText(pkg) },
+            { label: '卸载', danger: true, onClick: () => appAct(pkg, 'uninstall', '卸载') },
+            { label: '清除数据', danger: true, onClick: () => appAct(pkg, 'clear', '清除数据') }
           ])
           return
         }
@@ -2086,6 +2088,35 @@ function renderLf() {
   const selEl = $('#lfSel')
   selEl.textContent = selN ? `已选 ${selN} 个` : '未选择'
   selEl.style.color = selN ? 'var(--accent2)' : ''
+  lfQuickSync()
+}
+
+/** 本机常用位置：首次用到时向主进程要一次 */
+async function lfPlacesGet() {
+  if (state.lfPlaces) return state.lfPlaces
+  const r = await api.lf.home()
+  state.lfPlaces = r.ok ? r.data || {} : {}
+  return state.lfPlaces
+}
+
+/** 常用位置标签跟随当前位置高亮（取最长匹配，子目录也算命中） */
+function lfQuickSync() {
+  const norm = (s) => String(s || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const cur = norm(state.lf.path)
+  const places = state.lfPlaces || {}
+  let best = ''
+  let bestLen = -1
+  for (const k of Object.keys(places)) {
+    const t = norm(places[k])
+    if (!t || t === '/') continue
+    if (cur === t || cur.startsWith(t + '/')) {
+      if (t.length > bestLen) {
+        bestLen = t.length
+        best = k
+      }
+    }
+  }
+  $$('#lfQuick .chip[data-lf]').forEach((b) => b.classList.toggle('active', b.dataset.lf === best))
 }
 
 async function lfLoad(dir) {
@@ -2475,9 +2506,18 @@ function bindFs() {
 
   // 本机栏
   $('#lfHome').addEventListener('click', async () => {
-    const r = await api.lf.home()
-    if (r.ok) lfLoad(r.data.downloads || r.data.home)
+    const pl = await lfPlacesGet()
+    if (pl.downloads || pl.home) lfLoad(pl.downloads || pl.home)
   })
+  // 本机常用位置标签：下载 / 桌面 / 文档 / 图片 / 音乐 / 视频 / 主目录
+  $$('#lfQuick .chip[data-lf]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const pl = await lfPlacesGet()
+      const p = pl[b.dataset.lf]
+      if (!p) return toast('取不到这个位置（系统没提供）', 'error')
+      lfLoad(p)
+    })
+  )
   $('#lfUp').addEventListener('click', () => lfLoad(lfParent(state.lf.path)))
   $('#lfRefresh').addEventListener('click', () => lfLoad(state.lf.path))
   $('#lfPickDir').addEventListener('click', async () => {
@@ -3080,8 +3120,23 @@ async function appTrackTick() {
   if (a.running) a.timer = setTimeout(appTrackTick, 2000)
 }
 
-async function appTrackStart() {
-  const d = requireOnline()
+/** 应用列表里点「跟踪」：跳到性能页，把这个包名填好并开始跟踪 */
+async function appTrackFrom(pkg) {
+  if (!state.current) return toast('先连接一台设备', 'error')
+  if (!pkg) return
+  const label = nameOf(pkg) || pkg
+  switchTab('perf')
+  const inp = $('#perfPkg')
+  if (inp) inp.value = pkg
+  if (state.perf.app.running) {
+    if (state.perf.app.pkg === pkg) return toast('已经在跟踪 ' + label, '')
+    appTrackStop()
+  }
+  toast(`跳到性能页跟踪 ${label}…`, '')
+  await appTrackStart()
+}
+
+async function appTrackStart() {  const d = requireOnline()
   if (!d) return
   const pkg = ($('#perfPkg').value || '').trim()
   if (!pkg) return toast('先填要跟踪的包名（应用页右键可复制）', 'error')
@@ -4797,8 +4852,8 @@ function switchTab(name) {
     if (!state.fs.serial || state.fs.serial !== state.current) fsLoad('/sdcard')
     else renderFs()
     if (!state.lf.path) {
-      api.lf.home().then((r) => {
-        if (r.ok) lfLoad(r.data.downloads || r.data.home)
+      lfPlacesGet().then((pl) => {
+        if (pl.downloads || pl.home) lfLoad(pl.downloads || pl.home)
       })
     } else if (!state.lf.entries.length) {
       lfLoad(state.lf.path)
