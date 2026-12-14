@@ -312,8 +312,8 @@ npm start
 
 
 ```
-git tag v0.4.0
-git push origin v0.4.0     # 推 tag 即触发：打包 + 建 draft Release
+git tag v1.0.1
+git push origin v1.0.1     # 推 tag 即触发：打包 + 建 draft Release
 ```
 
 
