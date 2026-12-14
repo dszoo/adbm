@@ -1298,6 +1298,7 @@ select.input {
   border-radius: 6px;
   cursor: pointer;
   font-size: 12.5px;
+  white-space: nowrap;
 }
 .ctx-menu button:hover {
   background: #26303f;

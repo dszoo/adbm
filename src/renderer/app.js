@@ -4169,8 +4169,37 @@ function mirrorPoint(ev) {
   return { x, y }
 }
 
+/** 「开始投屏」= 先选怎么投：scrcpy（流畅，推荐）还是截图流（零依赖） */
+function mirrorStartMenu() {
+  const btn = $('#mvStart')
+  const r = btn.getBoundingClientRect()
+  const info = scState.info || {}
+  const scReady = !!(info.exists && info.serverOk)
+  showMenu({ clientX: r.left, clientY: r.bottom + 4 }, [
+    {
+      label: scReady ? 'scrcpy 投屏（推荐 · 流畅）' : 'scrcpy 投屏（还没装好，去设置）',
+      onClick: () => (scReady ? scrcpyStartMirror() : openScrcpy())
+    },
+    { label: '直接投屏（截图流 · 零依赖）', onClick: () => mirrorStart() }
+  ])
+}
+
+/** 用 scrcpy 投到本页：和抽屉里那个「用 scrcpy 投屏」是同一条路 */
+async function scrcpyStartMirror() {
+  const d = requireOnline()
+  if (!d) return
+  const r = await api.mirror.scrcpyLaunch(d.serial)
+  if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
+  if (mirror.on) mirrorStop('改用 scrcpy 投屏')
+  mirrorLog('scrcpy 启动：' + r.data.args.join(' '))
+  if (state.tab !== 'mirror') switchTab('mirror')
+  closeUtil()
+  const ok = await scEmbedStart(r.data.pid)
+  toast(ok ? 'scrcpy 已投到本页' : 'scrcpy 已启动（未能嵌入，窗口独立显示）', ok ? 'success' : 'warn')
+}
+
 function bindMirror() {
-  $('#mvStart').addEventListener('click', mirrorStart)
+  $('#mvStart').addEventListener('click', mirrorStartMenu)
   $('#mvStop').addEventListener('click', async () => {
     // 同一个「停止」管两种投屏：scrcpy 在跑就先停 scrcpy
     if (scEmbed.pid) {
@@ -4572,20 +4601,7 @@ function scBind() {
     })
   }
   const start = $('#scStart')
-  if (start) {
-    start.addEventListener('click', async () => {
-      const d = requireOnline()
-      if (!d) return
-      const r = await api.mirror.scrcpyLaunch(d.serial)
-      if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
-      if (mirror.on) mirrorStop('改用 scrcpy 投屏')
-      mirrorLog('scrcpy 启动：' + r.data.args.join(' '))
-      if (state.tab !== 'mirror') switchTab('mirror')
-      closeUtil()
-      const ok = await scEmbedStart(r.data.pid)
-      toast(ok ? 'scrcpy 已投到本页' : 'scrcpy 已启动（未能嵌入，窗口独立显示）', ok ? 'success' : 'warn')
-    })
-  }
+  if (start) start.addEventListener('click', () => scrcpyStartMirror())
   const stop = $('#scStop')
   if (stop) {
     stop.addEventListener('click', async () => {
@@ -5349,8 +5365,150 @@ async function emuDetail(name) {
   $('#emuDetailConf').addEventListener('click', () => copyText(d.confPath || d.iniPath, '配置路径已复制'))
 }
 
-function emuLaunchCmd(a) {
-  const exe = state.emu.emulatorPath || 'emulator.exe'
+// ------------------------------------------------------------ 硬件调整
+// 只改 AVD 的 config.ini（内存 / 数据分区 / 核数 / 屏幕 / DPI / GPU / 键盘），不碰磁盘镜像，
+// 所以要求模拟器先停：跑着的进程不会重新读配置，改完也不必回滚，下次启动生效。
+const EMU_HW_SCREEN = {
+  '1080x2400-420': ['1080', '2400', '420'],
+  '1080x1920-420': ['1080', '1920', '420'],
+  '720x1600-320': ['720', '1600', '320'],
+  '1440x3120-560': ['1440', '3120', '560'],
+  '1600x2560-240': ['1600', '2560', '240']
+}
+
+async function emuHardware(name) {
+  const a = emuById(name)
+  if (!a) return
+  if (a.running || emuPending(name)) return toast('先停止模拟器，再改硬件配置', 'error')
+  const r = await api.emu.detail(name)
+  if (!r.ok) return toast('读取配置失败：' + r.error, 'error')
+  const d = r.data || {}
+  const conf = d.conf || {}
+  if (!d.confPath) return toast('这个 AVD 没有 config.ini，无法修改', 'error')
+
+  const cur = {
+    ram: conf['hw.ramSize'] || '',
+    heap: conf['vm.heapSize'] || '',
+    disk: conf['disk.dataPartition.size'] || '',
+    cores: conf['hw.cpu.ncore'] || '',
+    w: conf['hw.lcd.width'] || '',
+    h: conf['hw.lcd.height'] || '',
+    dpi: conf['hw.lcd.density'] || '',
+    gpu: (conf['hw.gpu.mode'] || 'auto').toLowerCase(),
+    keyboard: String(conf['hw.keyboard'] || 'yes').toLowerCase() === 'no' ? 'no' : 'yes'
+  }
+  const row = (id, name_, desc, ctrl) =>
+    `<div class="set-row"><div><div class="set-name">${esc(name_)}</div><div class="set-desc">${esc(desc)}</div></div>
+     <div class="set-acts">${ctrl.replace('{id}', id)}</div></div>`
+  const inp = (id, val, ph) => `<input class="input w120" id="{id}" value="${esc(String(val))}" placeholder="${esc(ph || '')}" />`
+  const gpuOpts = ['auto', 'host', 'software', 'swiftshader_indirect', 'angle_indirect', 'off']
+    .map((m) => `<option value="${m}"${cur.gpu === m ? ' selected' : ''}>${m}</option>`)
+    .join('')
+
+  const body = `
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">内存与磁盘</div>
+      ${row(
+        'hwRam',
+        '内存',
+        'hw.ramSize · 单位 MB，256–16384。越大越不容易被系统杀后台，也越吃本机内存',
+        inp('{id}', cur.ram, '2048')
+      )}
+      ${row('hwHeap', '应用堆上限', 'vm.heapSize · 单位 MB，16–2048', inp('{id}', cur.heap, '256'))}
+      ${row(
+        'hwDisk',
+        '数据分区',
+        'disk.dataPartition.size · 写 4096M 或 6G；改小不会自动缩容，建议配合「清除数据启动」',
+        inp('{id}', cur.disk, '6G')
+      )}
+      ${row('hwCores', 'CPU 核数', 'hw.cpu.ncore · 1–16，别超过本机物理核数', inp('{id}', cur.cores, '4'))}
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">屏幕</div>
+      <div class="set-row">
+        <div><div class="set-name">常用分辨率</div><div class="set-desc">选一个直接填下面的宽 / 高 / DPI</div></div>
+        <div class="set-acts">
+          <select class="input select" id="emuHwPreset">
+            <option value="">自定义</option>
+            ${Object.keys(EMU_HW_SCREEN)
+              .map((k) => `<option value="${k}">${k.split('-')[0].replace('x', '×')} · ${k.split('-')[1]} dpi</option>`)
+              .join('')}
+          </select>
+        </div>
+      </div>
+      ${row('hwW', '屏幕宽', 'hw.lcd.width · 200–4320', inp('{id}', cur.w, '1080'))}
+      ${row('hwH', '屏幕高', 'hw.lcd.height · 200–4320', inp('{id}', cur.h, '2400'))}
+      ${row('hwDpi', 'DPI', 'hw.lcd.density · 120–640', inp('{id}', cur.dpi, '420'))}
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">图形与输入</div>
+      <div class="set-row">
+        <div><div class="set-name">GPU 模式</div><div class="set-desc">hw.gpu.mode · auto 一般够用；花屏试 software，性能差一截</div></div>
+        <div class="set-acts"><select class="input select" id="hwGpu">${gpuOpts}</select></div>
+      </div>
+      <div class="set-row">
+        <div><div class="set-name">硬件键盘</div><div class="set-desc">hw.keyboard · 打开后直接用电脑键盘打字</div></div>
+        <div class="set-acts"><select class="input select" id="hwKeyboard">
+          <option value="yes"${cur.keyboard === 'yes' ? ' selected' : ''}>yes</option>
+          <option value="no"${cur.keyboard === 'no' ? ' selected' : ''}>no</option>
+        </select></div>
+      </div>
+    </div>
+    <div class="dim" style="font-size:11px;margin-top:10px">配置写在 <span class="mono">${esc(d.confPath)}</span>，改之前会留一份 <span class="mono">config.ini.adbm.bak</span>。</div>`
+
+  openUtil(
+    (d.display || d.name) + ' · 硬件',
+    '改 AVD 的 config.ini，重新启动后生效',
+    body,
+    `<button class="btn primary" id="emuHwSaveBoot">保存并冷启动</button>
+     <button class="btn ghost" id="emuHwSave">只保存</button>`
+  )
+
+  $('#emuHwPreset').addEventListener('change', (e) => {
+    const v = EMU_HW_SCREEN[e.target.value]
+    if (!v) return
+    $('#hwW').value = v[0]
+    $('#hwH').value = v[1]
+    $('#hwDpi').value = v[2]
+  })
+
+  const collect = () => {
+    const patch = {}
+    const put = (key, id, before) => {
+      const now = ($('#' + id).value || '').trim()
+      if (now !== '' && now !== String(before || '')) patch[key] = now
+    }
+    put('hw.ramSize', 'hwRam', cur.ram)
+    put('vm.heapSize', 'hwHeap', cur.heap)
+    put('disk.dataPartition.size', 'hwDisk', cur.disk)
+    put('hw.cpu.ncore', 'hwCores', cur.cores)
+    put('hw.lcd.width', 'hwW', cur.w)
+    put('hw.lcd.height', 'hwH', cur.h)
+    put('hw.lcd.density', 'hwDpi', cur.dpi)
+    if ($('#hwGpu').value !== cur.gpu) patch['hw.gpu.mode'] = $('#hwGpu').value
+    if ($('#hwKeyboard').value !== cur.keyboard) patch['hw.keyboard'] = $('#hwKeyboard').value
+    return patch
+  }
+
+  const save = async (boot) => {
+    const patch = collect()
+    if (!Object.keys(patch).length) return toast('没有任何改动')
+    const btn = boot ? $('#emuHwSaveBoot') : $('#emuHwSave')
+    setBusy(btn, true, '保存中')
+    const w = await api.emu.saveConfig(name, patch)
+    setBusy(btn, false, boot ? '保存并冷启动' : '只保存')
+    if (!w.ok) return toast('保存失败：' + w.error, 'error')
+    toast('已保存 ' + Object.keys(w.data.changed).length + ' 项' + (boot ? '，正在冷启动…' : '，重新启动后生效'), 'success')
+    await emuLoad({ silent: true })
+    closeUtil()
+    if (boot) emuStart(name, { headless: state.emu.headless !== false, cold: true })
+  }
+
+  $('#emuHwSave').addEventListener('click', () => save(false))
+  $('#emuHwSaveBoot').addEventListener('click', () => save(true))
+}
+
+function emuLaunchCmd(a) {  const exe = state.emu.emulatorPath || 'emulator.exe'
   return `"${exe}" -avd ${a.name}${state.emu.headless ? ' -no-window' : ''}`
 }
 
@@ -5374,6 +5532,7 @@ function emuRowMenu(evt, name) {
         selectDevice(a.serial)
         switchTab('mirror')
       } },
+    { label: '硬件调整（内存 / 存储 / 屏幕）…', disabled: a.running || pend, onClick: () => emuHardware(name) },
     { label: '设备详情', onClick: () => emuDetail(name) },
     { label: '打开 AVD 目录', onClick: () => api.emu.reveal(name) },
     { label: '复制 AVD 名称', onClick: () => copyText(name, 'AVD 名称已复制') },

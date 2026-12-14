@@ -699,6 +699,8 @@ function register(win) {
 
   handle('emu:remove', async (_e, name) => emulator.remove(name))
 
+  handle('emu:saveConfig', async (_e, name, patch) => emulator.saveConfig(name, patch))
+
   handle('emu:reveal', async (_e, name) => {
     const d = emulator.detail(name)
     if (d.confPath) shell.showItemInFolder(d.confPath)

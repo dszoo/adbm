@@ -214,6 +214,7 @@ contextBridge.exposeInMainWorld('api', {
     start: (name, opts) => invoke('emu:start', name, opts),
     stop: (name) => invoke('emu:stop', name),
     remove: (name) => invoke('emu:remove', name),
+    saveConfig: (name, patch) => invoke('emu:saveConfig', name, patch),
     reveal: (name) => invoke('emu:reveal', name),
     openSdk: () => invoke('emu:openSdk')
   },

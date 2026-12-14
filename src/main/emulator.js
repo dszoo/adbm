@@ -300,8 +300,109 @@ async function stop(name) {
   return { name: avd, serial }
 }
 
-/** 删除：先确认没在跑，再删 .ini 与 .avd 目录（不可恢复） */
-async function remove(name) {
+// ---------------------------------------------------------------- 硬件调整
+// config.ini 里能安全改的项：都只影响下一次启动，改完不碰磁盘镜像。
+// 每项给一个校验函数，写坏了 emulator 会直接起不来，所以一律先验再写。
+const SIZES = {
+  mem: { min: 256, max: 16384, def: 2048 },
+  heap: { min: 16, max: 2048, def: 256 },
+  cores: { min: 1, max: 16, def: 4 },
+  width: { min: 200, max: 4320, def: 1080 },
+  height: { min: 200, max: 4320, def: 2400 },
+  density: { min: 120, max: 640, def: 420 }
+}
+
+const GPU_MODES = ['auto', 'host', 'software', 'swiftshader_indirect', 'angle_indirect', 'off']
+
+function numIn(v, spec, key) {
+  const n = Number(v)
+  if (!Number.isFinite(n) || n < spec.min || n > spec.max) {
+    throw new Error(`${key} 需要在 ${spec.min}–${spec.max} 之间`)
+  }
+  return String(Math.round(n))
+}
+
+/** 校验并归一化用户提交的 patch，返回 { 'hw.ramSize': '2048', ... } */
+function normalizePatch(patch) {
+  const p = patch || {}
+  const out = {}
+  const has = (k) => p[k] !== undefined && p[k] !== null && String(p[k]).trim() !== ''
+
+  if (has('hw.ramSize')) out['hw.ramSize'] = numIn(p['hw.ramSize'], SIZES.mem, '内存（MB）')
+  if (has('vm.heapSize')) out['vm.heapSize'] = numIn(p['vm.heapSize'], SIZES.heap, '应用堆上限（MB）')
+  if (has('hw.cpu.ncore')) out['hw.cpu.ncore'] = numIn(p['hw.cpu.ncore'], SIZES.cores, 'CPU 核数')
+  if (has('hw.lcd.width')) out['hw.lcd.width'] = numIn(p['hw.lcd.width'], SIZES.width, '屏幕宽')
+  if (has('hw.lcd.height')) out['hw.lcd.height'] = numIn(p['hw.lcd.height'], SIZES.height, '屏幕高')
+  if (has('hw.lcd.density')) out['hw.lcd.density'] = numIn(p['hw.lcd.density'], SIZES.density, 'DPI')
+
+  if (has('disk.dataPartition.size')) {
+    // emulator 认「4096M」「6G」这种写法，统一收成大写
+    const raw = String(p['disk.dataPartition.size']).trim().toUpperCase()
+    const m = /^(\d+(?:\.\d+)?)\s*([MG])$/.exec(raw)
+    if (!m) throw new Error('数据分区要写成 4096M 或 6G 这种形式')
+    const mb = m[2] === 'G' ? Number(m[1]) * 1024 : Number(m[1])
+    if (!(mb >= 512 && mb <= 65536)) throw new Error('数据分区要在 512M–64G 之间')
+    out['disk.dataPartition.size'] = Math.round(mb) + 'M'
+  }
+
+  if (has('hw.gpu.mode')) {
+    const v = String(p['hw.gpu.mode']).trim().toLowerCase()
+    if (!GPU_MODES.includes(v)) throw new Error('GPU 模式只能是 ' + GPU_MODES.join(' / '))
+    out['hw.gpu.mode'] = v
+  }
+
+  if (has('hw.keyboard')) out['hw.keyboard'] = p['hw.keyboard'] === false || p['hw.keyboard'] === 'no' ? 'no' : 'yes'
+
+  if (!Object.keys(out).length) throw new Error('没有要修改的项')
+  return out
+}
+
+/** 按行替换 config.ini 里的键值，没写过的键补在末尾；注释和其它键原样保留 */
+function patchIni(text, patch) {
+  const src = String(text || '').replace(/\r\n/g, '\n')
+  const lines = src.split('\n')
+  const done = {}
+  const out = lines.map((line) => {
+    const s = line.trim()
+    if (!s || s.startsWith('#') || s.startsWith(';')) return line
+    const i = s.indexOf('=')
+    if (i <= 0) return line
+    const k = s.slice(0, i).trim()
+    if (patch[k] === undefined) return line
+    done[k] = true
+    return k + '=' + patch[k]
+  })
+  for (const k of Object.keys(patch)) {
+    if (!done[k]) out.push(k + '=' + patch[k])
+  }
+  let body = out.join('\n')
+  if (!body.endsWith('\n')) body += '\n'
+  return body
+}
+
+/**
+ * 改 AVD 的硬件配置（内存 / 数据分区 / 核数 / 屏幕 / DPI / GPU / 键盘）。
+ * 只写 config.ini，不动磁盘；必须在未运行时改，改完要重新启动才生效。
+ */
+async function saveConfig(name, patch) {
+  const avd = safeName(name)
+  const a = readAvd(avd)
+  if (!a.confPath) throw new Error('这个 AVD 没有 config.ini，没法改硬件配置')
+  const map = await runningMap()
+  if (map[avd]) throw new Error(`${avd} 正在运行，先停止再改硬件配置`)
+  const clean = normalizePatch(patch)
+  const old = fs.readFileSync(a.confPath, 'utf8')
+  // 先留一份原文件，改错了能捞回来
+  try {
+    fs.writeFileSync(a.confPath + '.adbm.bak', old, 'utf8')
+  } catch {
+    /* 备份失败不影响主流程 */
+  }
+  fs.writeFileSync(a.confPath, patchIni(old, clean), 'utf8')
+  return { name: avd, changed: clean, confPath: a.confPath, backup: a.confPath + '.adbm.bak' }
+}
+
+/** 删除：先确认没在跑，再删 .ini 与 .avd 目录（不可恢复） */async function remove(name) {
   const avd = safeName(name)
   const a = readAvd(avd)
   const map = await runningMap()
@@ -315,4 +416,4 @@ async function remove(name) {
   return { name: avd, dir }
 }
 
-module.exports = { info, setSdkPath, list, detail, start, stop, remove, avdHome, sdkPath, emulatorExe }
+module.exports = { info, setSdkPath, list, detail, start, stop, remove, saveConfig, avdHome, sdkPath, emulatorExe }
