@@ -439,13 +439,15 @@ function register(win) {
 
   // ---------------------------------------------------------- Logcat
   handle('logcat:start', async (_e, serial, opts = {}) => {
+    // token 用来让渲染层分清新旧两条流（重启抓取时旧流的 close 事件会晚到）
+    const token = opts && opts.token != null ? opts.token : 0
     adb.startLogcat(
       serial,
       (text) => {
-        if (!win.isDestroyed()) win.webContents.send('logcat:data', { serial, text })
+        if (!win.isDestroyed()) win.webContents.send('logcat:data', { serial, text, token })
       },
       (code, msg) => {
-        if (!win.isDestroyed()) win.webContents.send('logcat:exit', { serial, code, msg })
+        if (!win.isDestroyed()) win.webContents.send('logcat:exit', { serial, code, msg, token })
       },
       opts
     )

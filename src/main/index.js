@@ -894,6 +894,52 @@ async function runFsCheck() {
       )
     )
 
+    // 9d) 指定包名但应用没在运行：不许退化成抓全部日志，先等；应用起来后自动挂上
+    if (logPkg) {
+      await adb.run(['-s', dev, 'shell', 'am', 'force-stop', logPkg])
+      await sleep(1200)
+      const waitLog = await exec(
+      `(async function(){
+        const pkg = ${JSON.stringify(logPkg)}
+        switchTab('logcat')
+        document.querySelector('#logPkg').value = pkg
+        await startLogcat()
+        await new Promise((r) => setTimeout(r, 2500))
+        const waiting = {
+          running: state.log.running,
+          pid: state.log.pid,
+          lines: state.log.raw.length,
+          stat: document.querySelector('#logStat').textContent
+        }
+        // 把应用拉起来，看它是不是自动挂上
+        await api.apps.action(state.current, pkg, 'launch')
+        let after = null
+        for (let i = 0; i < 12; i++) {
+          await new Promise((r) => setTimeout(r, 1000))
+          after = { pid: state.log.pid, lines: state.log.raw.length, stat: document.querySelector('#logStat').textContent }
+          if (after.pid && after.lines > 0) break
+        }
+        await stopLogcat(true)
+        return { pkg, waiting, after, stopped: state.log.running }
+      })()`
+    )
+    say('LOG_WAIT', waitLog)
+    say(
+      'LOG_WAIT_OK',
+      !!(
+        waitLog &&
+        waitLog.waiting.running === true &&
+        !waitLog.waiting.pid &&
+        waitLog.waiting.lines === 0 &&
+        /等待应用启动/.test(waitLog.waiting.stat) &&
+        waitLog.after &&
+        waitLog.after.pid &&
+        waitLog.after.lines > 0 &&
+        waitLog.stopped === false
+      )
+    )
+    }
+
     // 10) 手机文件预览：副标题不能是 HTML，正文里得有 img
     await exec(
       `previewRemote({ name: ${JSON.stringify(renamed)}, path: ${JSON.stringify(remoteDir + '/' + renamed)} })`

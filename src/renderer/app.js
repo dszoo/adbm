@@ -65,7 +65,11 @@ const state = {
     keyword: '',
     level: 'V',
     tag: '',
-    pid: ''
+    pid: '',
+    pkg: '', // 只在抓某个应用时填，非空就表示「只抓这个进程」
+    token: 0, // 日志流代号，用来丢掉旧流的迟到事件
+    watchTimer: null,
+    exitCount: 0
   },
   tab: 'overview',
   emu: {
@@ -3733,7 +3737,12 @@ function appendLog(text) {
     while (view.childElementCount > 2000) view.removeChild(view.firstElementChild)
   }
   if (nearBottom) view.scrollTop = view.scrollHeight
-  $('#logStat').textContent = `${st.raw.length} 行 · ${st.running ? '抓取中' : '已停止'}`
+  const tail = st.running
+    ? st.pkg
+      ? `只抓 ${st.pkg}${st.pid ? ` (pid ${st.pid})` : '（等进程）'}`
+      : '抓取中'
+    : '已停止'
+  $('#logStat').textContent = `${st.raw.length} 行 · ${tail}`
 }
 
 async function startLogcat() {
@@ -3741,39 +3750,85 @@ async function startLogcat() {
   if (!d) return
   if (state.log.running) return
   const pkg = $('#logPkg').value.trim()
-  let pid = ''
-  if (pkg) {
-    const pr = await api.logcat.pidOf(d.serial, pkg)
-    if (pr.ok && pr.data) {
-      pid = pr.data
-      toast('只抓 ' + pkg + ' (pid ' + pid + ')')
-    } else {
-      toast('该应用当前没在运行，改为抓全部日志', 'error')
-    }
-  }
   state.log.serial = d.serial
-  state.log.running = true
-  state.log.pid = pid
+  state.log.pkg = pkg
+  state.log.pid = ''
   state.log.raw = []
+  state.log.running = true
+  state.log.token = (state.log.token || 0) + 1
   $('#logView').innerHTML = ''
-  const r = await api.logcat.start(d.serial, { pid })
-  if (!r.ok) {
-    state.log.running = false
-    return toast('启动失败：' + r.error, 'error')
+  if (pkg) {
+    // 指定包名就只抓这个进程：没在运行就先等着，绝不退化成抓全部日志
+    const pr = await api.logcat.pidOf(d.serial, pkg)
+    const pid = pr.ok && pr.data ? pr.data : ''
+    if (pid) {
+      state.log.pid = pid
+      const r = await api.logcat.start(d.serial, { pid, token: state.log.token })
+      if (!r.ok) {
+        state.log.running = false
+        return toast('启动失败：' + r.error, 'error')
+      }
+      $('#logStat').textContent = `抓取中 · ${pkg} (pid ${pid})`
+      toast(`只抓 ${pkg}（pid ${pid}）`)
+    } else {
+      // 等它启动：每 2 秒查一次 pid，出现了再挂上去
+      $('#logStat').textContent = `等待应用启动 · ${pkg}（只抓这个应用，没输出就是没有）`
+      toast(`${pkg} 没在运行：等它启动后自动开抓`, '')
+    }
+    logPidWatch()
+  } else {
+    const r = await api.logcat.start(d.serial, { token: state.log.token })
+    if (!r.ok) {
+      state.log.running = false
+      return toast('启动失败：' + r.error, 'error')
+    }
+    $('#logStat').textContent = '抓取中…'
   }
   $('#btnLogStart').disabled = true
   $('#btnLogStop').disabled = false
-  $('#logStat').textContent = '抓取中…'
+}
+
+/** 跟踪某个包时盯着它的 pid：进程重启（pid 变了）或先从无到有，都重新挂上日志流 */
+function logPidWatch() {
+  const st = state.log
+  if (st.watchTimer) clearTimeout(st.watchTimer)
+  st.watchTimer = null
+  if (!st.running || !st.pkg) return
+  st.watchTimer = setTimeout(async () => {
+    st.watchTimer = null
+    if (!st.running || !st.pkg) return
+    const serial = st.serial || state.current
+    if (serial) {
+      const pr = await api.logcat.pidOf(serial, st.pkg)
+      if (!st.running || !st.pkg) return
+      const pid = pr.ok && pr.data ? pr.data : ''
+      if (pid && pid !== st.pid) {
+        st.pid = pid
+        st.token = (st.token || 0) + 1
+        await api.logcat.start(serial, { pid, token: st.token })
+        $('#logStat').textContent = `抓取中 · ${st.pkg} (pid ${pid})`
+        toast(`已挂上 ${st.pkg}（pid ${pid}）`, '')
+      } else if (!pid && st.pid) {
+        st.pid = ''
+        $('#logStat').textContent = `等待应用启动 · ${st.pkg}（进程已退出）`
+      }
+    }
+    logPidWatch()
+  }, 2000)
 }
 
 async function stopLogcat(silent) {
-  const serial = state.log.serial || state.current
+  const st = state.log
+  st.running = false
+  if (st.watchTimer) clearTimeout(st.watchTimer)
+  st.watchTimer = null
+  st.token = (st.token || 0) + 1 // 让在途的旧流事件失效
+  const serial = st.serial || state.current
   if (serial) await api.logcat.stop(serial)
-  state.log.running = false
   $('#btnLogStart').disabled = false
   $('#btnLogStop').disabled = true
   if (!silent) {
-    $('#logStat').textContent = `${state.log.raw.length} 行 · 已停止`
+    $('#logStat').textContent = `${st.raw.length} 行 · 已停止${st.pkg ? ' · ' + st.pkg : ''}`
   }
 }
 
@@ -5222,14 +5277,31 @@ function bindUI() {
   // 日志流
   api.logcat.onData((p) => {
     if (p.serial !== state.current) return
+    if (p.token != null && p.token !== state.log.token) return // 别的（旧）流的数据
     appendLog(p.text)
   })
   api.logcat.onExit((p) => {
-    if (p.serial !== state.log.serial) return
-    state.log.running = false
+    const st = state.log
+    if (p.serial !== st.serial) return
+    if (p.token != null && p.token !== st.token) return // 重启抓取时旧流的 close 会晚到
+    if (st.pkg) {
+      // 跟踪单个应用时，进程退出会让 logcat 一起结束：不当作停止，回等待态，pid 一变就重新挂上
+      st.pid = ''
+      st.exitCount = (st.exitCount || 0) + 1
+      if (st.exitCount > 5) {
+        st.exitCount = 0
+        $('#logStat').textContent = `${st.raw.length} 行 · 日志流反复退出，已停止`
+        toast('日志流反复退出，已停止（可重试或检查 adb）', 'error')
+        stopLogcat(true)
+        return
+      }
+      $('#logStat').textContent = `等待应用启动 · ${st.pkg}（进程已退出）`
+      return
+    }
+    st.running = false
     $('#btnLogStart').disabled = false
     $('#btnLogStop').disabled = true
-    $('#logStat').textContent = `${state.log.raw.length} 行 · 进程已退出${p.code ? ' (code ' + p.code + ')' : ''}`
+    $('#logStat').textContent = `${st.raw.length} 行 · 进程已退出${p.code ? ' (code ' + p.code + ')' : ''}`
   })
 
   // 设备变化
