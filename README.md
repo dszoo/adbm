@@ -264,6 +264,8 @@ node scripts\check-preview.js
 
 仓库就是变更记录，README 不再维护版本日志。**发版信息看 `git log` 和 tag**。
 
+本地仓库已在项目根初始化，单分支 `main`，没有远端，工作区干净即代表「当前可用版本」。
+
 - 分支：`main` 保持可运行；改动走短分支或直接提交，提交前至少跑一遍 `node --check src\renderer\app.js src\main\*.js`（或对应文件的语法检查）
 - 提交信息：一句话说清「做了什么」，动词开头，例如
   - `feat: 投屏页支持拖 apk 直装`
@@ -272,6 +274,8 @@ node scripts\check-preview.js
   - `chore: 更新自检脚本`
 - 版本号只存在 `package.json` 的 `version`，用于打包产物命名；需要标记节点时打 tag：`git tag -a v0.3.1 -m "投屏与工具页"`。当前阶段**不打包**，tag 仅作节点标记
 - 不提交的东西见 `.gitignore`：`node_modules/`、`dist/`（旧打包产物，保留在本地但不入库）、日志、临时文件
+- 行尾见 `.gitattributes`：源码与文档统一 LF 入库，`启动开发版.bat` 等批处理保持 CRLF；`resources` 里的 exe/dll 按二进制处理，不做换行转换
+- 随包二进制（`resources\platform-tools\adb.exe` 等）直接入库，拿到目录就能跑，不用再找 SDK
 
 ```powershell
 git log --oneline --graph        # 看变更
