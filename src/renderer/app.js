@@ -2835,6 +2835,7 @@ function renderPerf() {
   const p = state.perf
   const last = p.last
   const s = p.series
+  appTrackBtnSync()
 
   drawSpark($('#perfCpuChart'), s.cpu, { max: last ? last.cpuMax : 800, color: '#4c8dff' })
   drawSpark($('#perfMemChart'), s.mem, { max: 100, color: '#33cc7a' })
@@ -3026,6 +3027,7 @@ function appTrackReset() {
   if (a.timer) clearTimeout(a.timer)
   state.perf.app = { pkg: '', running: false, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null, tickN: 0, lastGfx: null }
   renderAppTrack()
+  appTrackBtnSync()
 }
 
 function renderAppTrack() {
@@ -3136,7 +3138,21 @@ async function appTrackFrom(pkg) {
   await appTrackStart()
 }
 
-async function appTrackStart() {  const d = requireOnline()
+/** 跟踪按钮联动：跟踪期间「开始跟踪」保持禁用（文字变「跟踪中…」），停止后恢复；「停止」反过来 */
+function appTrackBtnSync() {
+  const running = !!(state.perf.app && state.perf.app.running)
+  const start = $('#perfAppStart')
+  const stop = $('#perfAppStop')
+  // 启动过程中按钮上是 spinner，那会儿别去改文字/禁用态
+  if (start && !start.querySelector('.spinner')) {
+    start.disabled = running
+    start.textContent = running ? '跟踪中…' : '开始跟踪'
+  }
+  if (stop) stop.disabled = !running
+}
+
+async function appTrackStart() {
+  const d = requireOnline()
   if (!d) return
   const pkg = ($('#perfPkg').value || '').trim()
   if (!pkg) return toast('先填要跟踪的包名（应用页右键可复制）', 'error')
@@ -3156,6 +3172,7 @@ async function appTrackStart() {  const d = requireOnline()
   state.perf.app = { pkg, running: true, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null, lastAt: Date.now() }
   $('#perfAppStat').textContent = '跟踪中 · ' + pkg
   $('#perfAppOut').innerHTML = ''
+  appTrackBtnSync()
   appTrackTick()
 }
 
@@ -3165,6 +3182,7 @@ function appTrackStop() {
   if (a.timer) clearTimeout(a.timer)
   a.timer = null
   $('#perfAppStat').textContent = a.pkg ? `已停止 · ${a.pkg}` : '未跟踪'
+  appTrackBtnSync()
 }
 
 async function fpsOnce() {

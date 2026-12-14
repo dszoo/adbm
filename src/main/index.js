@@ -779,16 +779,35 @@ async function runFsCheck() {
           tracking: state.perf.app.running,
           tracked: state.perf.app.pkg,
           input: document.querySelector('#perfPkg').value,
+          // 跟踪中：「开始跟踪」必须禁用且文字是「跟踪中…」，「停止」可点
+          startDisabled: document.querySelector('#perfAppStart').disabled,
+          startText: document.querySelector('#perfAppStart').textContent.trim(),
+          stopDisabled: document.querySelector('#perfAppStop').disabled,
           items
         }
         appTrackStop()
+        res.afterStartDisabled = document.querySelector('#perfAppStart').disabled
+        res.afterStartText = document.querySelector('#perfAppStart').textContent.trim()
+        res.afterStopDisabled = document.querySelector('#perfAppStop').disabled
         return res
       })()`
     )
     say('APP_TRACK', track)
     say(
       'APP_TRACK_OK',
-      !!(track && track.tab === 'perf' && track.tracked === track.pkg && track.input === track.pkg && track.tracking)
+      !!(
+        track &&
+        track.tab === 'perf' &&
+        track.tracked === track.pkg &&
+        track.input === track.pkg &&
+        track.tracking &&
+        track.startDisabled &&
+        track.startText === '跟踪中…' &&
+        track.stopDisabled === false &&
+        track.afterStartDisabled === false &&
+        track.afterStartText === '开始跟踪' &&
+        track.afterStopDisabled === true
+      )
     )
 
     // 10) 手机文件预览：副标题不能是 HTML，正文里得有 img

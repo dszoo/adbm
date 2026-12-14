@@ -164,7 +164,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * 崩溃 / ANR：崩溃取 `logcat -b crash`，ANR 取 `dumpsys activity anrs`，点 ANR 行看原因、主线程栈与原始片段（完整 `/data/anr` 需 root）
 
-* 单应用跟踪：填包名 → 帧率（`gfxinfo` 帧数差值 + 90 线 + 掉帧率）、该应用 CPU（`/proc/<pid>/stat` 时间片差值）、该应用内存（`VmRSS` + 线程数 + PID），应用没运行会自动启动
+* 单应用跟踪：填包名 → 帧率（`gfxinfo` 帧数差值 + 90 线 + 掉帧率）、该应用 CPU（`/proc/<pid>/stat` 时间片差值）、该应用内存（`VmRSS` + 线程数 + PID），应用没运行会自动启动；跟踪期间「开始跟踪」变「跟踪中…」并保持禁用，「停止」才可点，停止后两者复位（避免重复点出两个采样循环）
 
 * 测 5 秒帧率：`gfxinfo reset` → 采样 5 秒 → FPS / 渲染帧数 / 掉帧率 / P50・P90・P99 / 卡 UI・卡绘制・丢 Vsync 计数
 
