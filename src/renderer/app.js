@@ -5678,10 +5678,34 @@ function emusOffShow() {
   state.emu.timer = null
 }
 
+// ---- 标签条自适应：位置不够就把文字换成图标，永远保持单行
+let tabFitTimer = 0
+const TAB_DEVICE_MIN = 180 // 设备名至少留这么宽，再挤就换图标
+function fitTabs() {
+  const tabs = document.getElementById('tabs')
+  if (!tabs) return
+  const head = tabs.closest('.dev-head')
+  if (!head) return
+  const headCS = getComputedStyle(head)
+  const padL = parseFloat(headCS.paddingLeft) || 0
+  const padR = parseFloat(headCS.paddingRight) || 0
+  const gap = parseFloat(headCS.columnGap || headCS.gap) || 18
+  // 别用 dev-id 当前宽度反推：切到图标模式后它会撑开，会把自己锁死在图标模式
+  const inner = head.clientWidth - padL - padR
+  const avail = inner - gap - TAB_DEVICE_MIN
+  if (avail <= 0) return
+  // 先按文字模式量一次自然宽度（标签不换行 + 可横向滚动，scrollWidth 就是真实所需）
+  const wasIcon = tabs.classList.contains('icon-only')
+  if (wasIcon) tabs.classList.remove('icon-only')
+  const need = tabs.scrollWidth + 2
+  tabs.classList.toggle('icon-only', need > avail)
+}
+
 function switchTab(name) {
   state.tab = name
   $$('#tabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name))
   $$('.pane').forEach((p) => p.classList.toggle('active', p.id === 'pane-' + name))
+  fitTabs()
   if (!state.devices.length) showMainEmpty()
   api.settings.set('lastTab', name)
   if (name === 'apps') loadApps(false)
@@ -5746,6 +5770,14 @@ function bindUI() {
 
   // adb 的重启 / 选择都挪到设置面板里去了，侧栏不再放这两个按钮
   $$('#tabs .tab').forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)))
+  fitTabs()
+  addEventListener('resize', () => {
+    clearTimeout(tabFitTimer)
+    tabFitTimer = setTimeout(() => {
+      fitTabs()
+      requestAnimationFrame(fitTabs)
+    }, 120)
+  })
 
   // 概览快捷操作
   $$('.quick-actions .btn').forEach((b) => {

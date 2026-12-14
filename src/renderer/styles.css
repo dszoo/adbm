@@ -689,6 +689,12 @@ select.input {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.dev-meta {
+  min-width: 0;
+  overflow: hidden;
 }
 .dev-id .avatar {
   width: 36px;
@@ -714,6 +720,10 @@ select.input {
   color: var(--dim2);
   font-family: Consolas, monospace;
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
 }
 
 .tabs {
@@ -724,10 +734,19 @@ select.input {
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 3px;
+  /* 窗口变窄时：先让设备名省略号让位，标签始终单行；真放不下才切图标（见 fitTabs） */
+  min-width: 0;
+  flex: 0 0 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 .tab {
   height: 28px;
-  padding: 0 14px;
+  padding: 0 11px;
   border: 0;
   background: transparent;
   color: var(--dim);
@@ -735,6 +754,32 @@ select.input {
   cursor: pointer;
   font-size: 12.5px;
   transition: background 0.15s, color 0.15s;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+/* 图标常态隐藏，窄窗口下由 .icon-only 切出来 */
+.tab-ico {
+  display: none;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tabs.icon-only .tab-ico {
+  display: block;
+}
+.tabs.icon-only .tab {
+  padding: 0 9px;
+}
+.tabs.icon-only .tab .lbl {
+  display: none;
 }
 .tab:hover {
   color: var(--text);
@@ -774,11 +819,22 @@ select.input {
 }
 
 /* ============================================================ 概览 */
+/* 概览铺满整个内容区：面板高度撑到底，不在下方留空白 */
+#pane-overview.active {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
 .overview-grid {
   display: grid;
   grid-template-columns: 1.25fr 1fr;
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.overview-grid > .panel {
+  min-height: 0;
 }
 .panel {
   background: var(--panel);
@@ -1978,12 +2034,26 @@ body.file-drop-active .app-shell {
 /* ---- 单应用跟踪 ---- */
 .perf-app-panel {
   margin-top: 12px;
+  /* 最后一块吃掉剩余高度，性能页整体贴底 */
+  flex: 1 1 auto;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+.perf-app-panel .perf-app-cards {
+  flex: 0 0 auto;
+}
+.perf-app-panel .perf-out {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .perf-app-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 8px;
+  align-items: start;
 }
 .pcard.mini {
   padding: 8px 10px;
@@ -2103,12 +2173,12 @@ body.file-drop-active .app-shell {
   margin-top: 6px;
 }
 .perf-mid {
-  flex: 0 0 auto;
-  height: 232px;
+  /* 从固定 232px 改成可伸缩：窗口高时跟着长，避免下方留一条空白 */
+  flex: 1 1 232px;
+  min-height: 190px;
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   gap: 10px;
-  min-height: 0;
 }
 /* 性能页内容比一屏高，允许整页滚动（文件页仍靠内部两栏各自滚动） */
 #pane-perf.active {
@@ -2494,6 +2564,8 @@ body.file-drop-active .app-shell {
   overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  /* 行高按卡片内容算：留 auto 会被容器高度摊平，卡片互相压盖 */
+  grid-auto-rows: max-content;
   gap: 10px;
   align-content: start;
   align-items: start;
