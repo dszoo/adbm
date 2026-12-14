@@ -187,6 +187,9 @@ document.addEventListener('keydown', (e) => {
 })
 window.addEventListener('blur', hideMenu)
 window.addEventListener('resize', hideMenu)
+window.addEventListener('resize', () => {
+  if (typeof scEmbedNudge === 'function') scEmbedNudge()
+})
 
 function showMenu(evt, items) {
   hideMenu()
@@ -590,12 +593,15 @@ function openUtil(title, sub, bodyHtml, footHtml) {
   $('#utilDrawer').classList.remove('hidden')
   $('#utilMask').classList.remove('hidden')
   $('#utilDrawer').setAttribute('aria-hidden', 'false')
+  // 抽屉会盖在嵌入的 scrcpy 画面之上（子窗口总在最前面），先把它藏起来
+  if (typeof scEmbedNudge === 'function') scEmbedNudge()
 }
 
 function closeUtil() {
   $('#utilDrawer').classList.add('hidden')
   if ($('#appDrawer').classList.contains('hidden')) $('#utilMask').classList.add('hidden')
   $('#utilDrawer').setAttribute('aria-hidden', 'true')
+  if (typeof scEmbedNudge === 'function') scEmbedNudge()
 }
 
 function utilOpen() {
@@ -4238,22 +4244,32 @@ function scRow(label, desc, control) {
   }</div>${control}</label>`
 }
 
-function scOptsHtml(o) {
+function scOptsHtml(o, info) {
   const sel = (id, opts, cur) =>
     `<select id="${id}" class="input select">${opts
       .map(([v, t]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${t}</option>`)
       .join('')}</select>`
-  return (
-    scRow('分辨率上限', '越大越清晰，也越吃带宽', sel('scMaxSize', [[720, '720p'], [1024, '1024p'], [1440, '1440p'], [1920, '1080p'], [0, '原始']], o.maxSize)) +
-    scRow('帧率上限', '默认 60；USB 才跟得上', sel('scMaxFps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [0, '不限']], o.maxFps)) +
-    scRow('码率', '无线投屏建议 4 Mbps 以下', sel('scBitRate', [[4000000, '4 Mbps'], [8000000, '8 Mbps'], [16000000, '16 Mbps'], [32000000, '32 Mbps']], o.bitRate)) +
-    scRow('不传声音', '音频转发需要 Android 11+', `<input type="checkbox" id="scNoAudio" ${o.noAudio ? 'checked' : ''} />`) +
-    scRow('全屏启动', '', `<input type="checkbox" id="scFullscreen" ${o.fullscreen ? 'checked' : ''} />`) +
-    scRow('窗口置顶', '', `<input type="checkbox" id="scAlwaysOnTop" ${o.alwaysOnTop ? 'checked' : ''} />`) +
-    scRow('投屏时关掉手机屏幕', '省电，画面仍在电脑上', `<input type="checkbox" id="scTurnOff" ${o.turnScreenOff ? 'checked' : ''} />`) +
-    scRow('同时录制成 mp4', '存到「视频 / ADB手机管家-scrcpy」', `<input type="checkbox" id="scRecord" ${o.record ? 'checked' : ''} />`) +
-    scRow('用本工具的 adb 连接', '关掉可改用 scrcpy 自带 adb', `<input type="checkbox" id="scOwnAdb" ${o.useOwnAdb !== false ? 'checked' : ''} />`)
-  )
+  const rows = [
+    scRow('分辨率上限', '越大越清晰，也越吃带宽', sel('scMaxSize', [[720, '720p'], [1024, '1024p'], [1440, '1440p'], [1920, '1080p'], [0, '原始']], o.maxSize)),
+    scRow('帧率上限', '默认 60；USB 才跟得上', sel('scMaxFps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [0, '不限']], o.maxFps)),
+    scRow('码率', '无线投屏建议 4 Mbps 以下', sel('scBitRate', [[4000000, '4 Mbps'], [8000000, '8 Mbps'], [16000000, '16 Mbps'], [32000000, '32 Mbps']], o.bitRate)),
+    scRow('不传声音', '音频转发需要 Android 11+', `<input type="checkbox" id="scNoAudio" ${o.noAudio ? 'checked' : ''} />`),
+    scRow('全屏启动', '', `<input type="checkbox" id="scFullscreen" ${o.fullscreen ? 'checked' : ''} />`),
+    scRow('窗口置顶', '', `<input type="checkbox" id="scAlwaysOnTop" ${o.alwaysOnTop ? 'checked' : ''} />`),
+    scRow('投屏时关掉手机屏幕', '省电，画面仍在电脑上', `<input type="checkbox" id="scTurnOff" ${o.turnScreenOff ? 'checked' : ''} />`),
+    scRow('同时录制成 mp4', '存到「视频 / ADB手机管家-scrcpy」', `<input type="checkbox" id="scRecord" ${o.record ? 'checked' : ''} />`)
+  ]
+  // 只有 scrcpy 目录里真的躺着一个 adb.exe 时，这个开关才有意义；否则一律用本工具的 adb，不显示
+  if (info && info.dirAdb) {
+    rows.push(
+      scRow(
+        '用本工具的 adb 连接',
+        '取消勾选则用 scrcpy 自带的 adb（两个 adb 版本不同时容易抢 5037）',
+        `<input type="checkbox" id="scOwnAdb" ${o.useOwnAdb !== false ? 'checked' : ''} />`
+      )
+    )
+  }
+  return rows.join('')
 }
 
 async function openScrcpy() {
@@ -4262,6 +4278,7 @@ async function openScrcpy() {
   const o = info.opts || {}
   const state = !info.exists ? 'off' : info.serverOk ? 'ok' : 'warn'
   const badge = { off: '未安装', ok: '可用', warn: '不完整' }[state]
+  const bundledActive = info.source === 'bundled'
   const body = `
     <div class="drawer-sec">
       <div class="drawer-sec-title">当前使用</div>
@@ -4275,6 +4292,11 @@ async function openScrcpy() {
       ${
         info.exists && !info.serverOk
           ? '<div class="sc-warn">只找到 scrcpy.exe，同目录缺 <b>scrcpy-server</b>，这样启动会失败。重新下载一份即可。</div>'
+          : ''
+      }
+      ${
+        bundledActive
+          ? '<div class="set-desc">随包版本优先：下载的版本只在随包缺失时兜底，不会顶掉它。要换版本就手动「浏览指定」，或更新打包内的 scrcpy。</div>'
           : ''
       }
       <div class="set-acts sc-acts">
@@ -4294,14 +4316,18 @@ async function openScrcpy() {
     </div>
     <div class="drawer-sec">
       <div class="drawer-sec-title">投屏参数</div>
-      ${scOptsHtml(o)}
+      ${scOptsHtml(o, info)}
     </div>
     <div class="drawer-sec">
       <div class="drawer-sec-title">下载源</div>
       <input id="scMirror" class="input" spellcheck="false" placeholder="留空 = 直连 GitHub，失败自动走内置加速" value="${esc(o.mirror || '')}" />
       <div class="set-desc">可以填前缀式加速地址，例如 https://ghfast.top/ ，下载时会拼在官方地址前面。</div>
     </div>`
-  const foot = `<button class="btn primary" id="scStart" ${state === 'ok' ? '' : 'disabled'}>用 scrcpy 投屏</button>
+  const live = !!(info.running && info.running.pid)
+  const foot = live
+    ? `<button class="btn ghost" id="scStop">结束 scrcpy 投屏</button>
+    <span class="dim flex1"></span><span class="dim">画面已经嵌在「投屏」页里</span>`
+    : `<button class="btn primary" id="scStart" ${state === 'ok' ? '' : 'disabled'}>用 scrcpy 投屏</button>
     <span class="dim flex1"></span><span class="dim">参数改完即时保存</span>`
   openUtil('scrcpy', info.exists ? `v${info.version || '?'} · ${SC_SOURCE[info.source] || ''}` : '未安装', body, foot)
   scBind()
@@ -4404,8 +4430,21 @@ function scBind() {
       if (!d) return
       const r = await api.mirror.scrcpyLaunch(d.serial)
       if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
-      toast('scrcpy 窗口已拉起（pid ' + r.data.pid + '）')
+      if (mirror.on) mirrorStop('改用 scrcpy 投屏')
       mirrorLog('scrcpy 启动：' + r.data.args.join(' '))
+      if (state.tab !== 'mirror') switchTab('mirror')
+      closeUtil()
+      const ok = await scEmbedStart(r.data.pid)
+      toast(ok ? 'scrcpy 已投到本页' : 'scrcpy 已启动（未能嵌入，窗口独立显示）', ok ? 'success' : 'warn')
+    })
+  }
+  const stop = $('#scStop')
+  if (stop) {
+    stop.addEventListener('click', async () => {
+      await api.scrcpy.stop()
+      scEmbedStop()
+      toast('已结束 scrcpy')
+      openScrcpy()
     })
   }
 }
@@ -4415,6 +4454,81 @@ function mirrorOnShow() {
   if (!mirror.on && state.current) setMirrorStat('未开始')
   // 切回来时刷新一下图标状态（可能在抽屉里刚下载/指定过）
   scrcpySync()
+  scEmbedNudge()
+}
+
+// ------------------------------------------------ scrcpy 画面嵌进「投屏」页
+// scrcpy 只能用自绘窗口，这里让主进程把它的 HWND 变成主窗口的子窗口，再贴到 #mirrorStage 上。
+// 嵌入态下如果切页/开抽屉，就先把子窗口藏起来（子窗口永远盖在网页内容之上）。
+const scEmbed = { pid: 0, timer: null, shown: false, ticks: 0 }
+
+function scEmbedStage() {
+  const stage = $('#mirrorStage')
+  if (!stage) return null
+  const r = stage.getBoundingClientRect()
+  if (r.width < 60 || r.height < 60) return null
+  return { x: r.left, y: r.top, w: r.width, h: r.height }
+}
+
+function scEmbedVisible() {
+  return state.tab === 'mirror' && !utilOpen() && !document.hidden
+}
+
+function scEmbedNudge() {
+  if (!scEmbed.pid) return
+  setTimeout(() => scEmbedSync(), 30)
+}
+
+async function scEmbedSync() {
+  if (!scEmbed.pid) return
+  const rect = scEmbedStage()
+  if (!scEmbedVisible() || !rect) {
+    if (scEmbed.shown) {
+      scEmbed.shown = false
+      api.scrcpy.embedHide()
+    }
+    return
+  }
+  await api.scrcpy.embedRect(rect)
+  if (!scEmbed.shown) {
+    scEmbed.shown = true
+    api.scrcpy.embedShow()
+  }
+}
+
+async function scEmbedStart(pid) {
+  scEmbed.pid = pid || 0
+  scEmbed.shown = false
+  scEmbed.ticks = 0
+  if (scEmbed.timer) clearInterval(scEmbed.timer)
+  const rect = scEmbedStage()
+  if (!rect) return false
+  const r = await api.scrcpy.embed({ rect })
+  const ok = !!(r.ok && r.data && r.data.embedded)
+  if (ok) {
+    scEmbed.shown = true
+    // 布局会动（缩放、拖窗口、抽屉），800ms 跟一次位置；顺便看进程还在不在
+    scEmbed.timer = setInterval(async () => {
+      scEmbed.ticks++
+      if (scEmbed.ticks % 4 === 0) {
+        const run = await api.scrcpy.running()
+        if (!run.ok || !run.data) {
+          scEmbedStop()
+          return
+        }
+      }
+      scEmbedSync()
+    }, 800)
+  }
+  return ok
+}
+
+function scEmbedStop() {
+  if (scEmbed.timer) clearInterval(scEmbed.timer)
+  scEmbed.timer = null
+  scEmbed.pid = 0
+  scEmbed.shown = false
+  api.scrcpy.embedHide()
 }
 
 // ============================================================ P2 工具（录屏 / 压测 / UI / 存储 / 电池 / 开关 / 报告）
@@ -5221,6 +5335,7 @@ function switchTab(name) {
   if (name === 'tools') toolsOnShow()
   if (name === 'emus') emusOnShow()
   else emusOffShow()
+  scEmbedNudge()
 }
 
 // ------------------------------------------------------------ 事件绑定

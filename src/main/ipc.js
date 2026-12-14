@@ -9,6 +9,7 @@ const appmeta = require('./appmeta')
 const transfer = require('./transfer')
 const emulator = require('./emulator')
 const scrcpy = require('./scrcpy')
+const scrcpyWin = require('./scrcpyWin')
 
 function ok(data) {
   return { ok: true, data }
@@ -487,7 +488,7 @@ function register(win) {
 
   handle('scrcpy:info', async () => {
     const r = scrcpy.resolve()
-    return { ...r, opts: scrcpy.opts(), rootDir: scrcpy.rootDir() }
+    return { ...r, opts: scrcpy.opts(), rootDir: scrcpy.rootDir(), running: scrcpy.running() }
   })
 
   handle('scrcpy:pick', async () => {
@@ -523,6 +524,40 @@ function register(win) {
   handle('scrcpy:saveOpts', async (_e, patch) => scrcpy.saveOpts(patch || {}))
 
   handle('mirror:scrcpyLaunch', async (_e, serial, opts = {}) => scrcpy.launch(serial, opts))
+
+  handle('scrcpy:stop', async () => ({ stopped: scrcpy.stop() }))
+
+  handle('scrcpy:running', async () => scrcpy.running())
+
+  // 把 scrcpy 窗口嵌进「投屏」页：rect 用 CSS 像素，乘缩放换成物理像素后交给 Win32
+  handle('scrcpy:embed', async (_e, payload = {}) => {
+    const run = scrcpy.running()
+    if (!run || !win) return { embedded: false }
+    const rect = payload.rect || null
+    let hwndBuf = null
+    try {
+      hwndBuf = win.getNativeWindowHandle()
+    } catch {
+      return { embedded: false }
+    }
+    // Electron 给的是 HWND 的内存字节（小端 8 字节）
+    const parent = hwndBuf.length >= 8 ? hwndBuf.readBigUInt64LE(0).toString() : String(hwndBuf.readUInt32LE(0))
+    const scale = 1 // 缩放换算交给助手（用 GetDpiForWindow），这里只传 CSS 像素
+    const px = rect
+      ? { x: rect.x * scale, y: rect.y * scale, w: rect.w * scale, h: rect.h * scale }
+      : { x: 0, y: 0, w: 800, h: 600 }
+    const ok = await scrcpyWin.attach(run.pid, parent, px)
+    return { embedded: ok, parent, pid: run.pid }
+  })
+
+  handle('scrcpy:embedRect', async (_e, rect) => {
+    if (!rect) return { ok: false }
+    return { ok: await scrcpyWin.move(rect) }
+  })
+
+  handle('scrcpy:embedShow', async () => ({ ok: await scrcpyWin.show() }))
+
+  handle('scrcpy:embedHide', async () => ({ ok: await scrcpyWin.hide() }))
 
   // ---------------------------------------------------------- 录屏
   handle('rec:start', async (_e, serial, opts) => adb.recordStart(serial, opts || {}))

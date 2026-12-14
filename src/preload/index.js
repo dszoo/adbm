@@ -159,7 +159,13 @@ contextBridge.exposeInMainWorld('api', {
     cancel: () => invoke('scrcpy:cancel'),
     remove: () => invoke('scrcpy:remove'),
     saveOpts: (patch) => invoke('scrcpy:saveOpts', patch),
-    onProgress: (cb) => on('scrcpy:progress', cb)
+    onProgress: (cb) => on('scrcpy:progress', cb),
+    stop: () => invoke('scrcpy:stop'),
+    running: () => invoke('scrcpy:running'),
+    embed: (payload) => invoke('scrcpy:embed', payload),
+    embedRect: (rect, scale) => invoke('scrcpy:embedRect', rect, scale),
+    embedShow: () => invoke('scrcpy:embedShow'),
+    embedHide: () => invoke('scrcpy:embedHide')
   },
 
   // 录屏

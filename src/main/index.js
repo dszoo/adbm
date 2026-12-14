@@ -7,6 +7,7 @@ const adb = require('./adb')
 const store = require('./store')
 const ipc = require('./ipc')
 const appmeta = require('./appmeta')
+const scrcpy = require('./scrcpy')
 
 let win = null
 let pollTimer = null
@@ -202,6 +203,11 @@ app.whenReady().then(async () => {
   createWindow()
   ipc.register(win)
 
+  // 提前把 scrcpy 嵌入助手编译起来（首次约 4~5 秒），别等到点投屏时才卡
+  if (process.platform === 'win32') {
+    require('./scrcpyWin').warm()
+  }
+
   // 等界面准备好再推第一批数据
   win.webContents.once('did-finish-load', async () => {
     pollDevices(true)
@@ -227,6 +233,12 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   if (pollTimer) clearInterval(pollTimer)
+  // 嵌入的 scrcpy 是主窗口的子窗口，不主动结束会留一个没有窗口的进程
+  try {
+    scrcpy.stop()
+  } catch {
+    /* ignore */
+  }
   adb.killAll()
 })
 

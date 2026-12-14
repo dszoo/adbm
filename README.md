@@ -8,7 +8,7 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * 拖一个 `.apk` 到设备列表或投屏画面，松手即装
 
-* 投屏走截图流（免装 scrcpy），要高帧率 / 低延迟点工具栏的 scrcpy 图标，可在里面直接下载官方版本
+* 投屏默认走截图流（零依赖）；点工具栏最右侧的 scrcpy 图标可用随包内置的 scrcpy 投屏，画面直接嵌在「投屏」页里，不弹独立窗口、不闪命令行
 
 * 录屏 / Monkey 压测 / UI 层级拾取 / 存储 Top / 电池详情 / 快捷开关 / 一键测试报告
 
@@ -105,15 +105,17 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * **后台模拟器的画面也在这里**：模拟器页以「后台启动」拉起后（不弹模拟器窗口、不弹命令行黑框），起来就自动切到本页并开始取帧
 
-* scrcpy（工具栏最右侧的手机图标）：点开右侧抽屉，能下载官方最新版、指定本机已有的 exe、调投屏参数并直接拉起窗口。图标底部小圆点表示状态：灰=没有、绿=可用、黄=不完整（只找到 exe、缺 `scrcpy-server`）
+* scrcpy（工具栏最右侧的手机图标）：点开右侧抽屉，能下载官方最新版、指定本机已有的 exe、调投屏参数。图标底部小圆点表示状态：灰=没有、绿=可用、黄=不完整（只找到 exe、缺 `scrcpy-server`）
 
-> 查找顺序是「手动指定 → 已下载（`%APPDATA%\ADB 手机管家\scrcpy\v<版本>`）→ 随包 `resources\scrcpy` → 系统 PATH」，抽屉里会显示当前用的是哪一个来源。
+* **画面直接投在本页**：点抽屉里的「用 scrcpy 投屏」后，scrcpy 在后台起来（不弹命令行窗口、不另开窗口），它的窗口被塞进主窗口当子窗口、贴在投屏区域上；切页 / 开抽屉 / 窗口缩放会自动跟着挪或先藏起来，抽屉里同一个按钮变成「结束 scrcpy 投屏」
+
+> 查找顺序是「手动指定 → 随包 `resources\scrcpy` → 已下载（`%APPDATA%\ADB 手机管家\scrcpy\v<版本>`）→ 系统 PATH」。随包那份是发版时定好的，下载的版本只在随包缺失时兜底，**永远不会顶掉随包的那份**。
+
+> 随包的 scrcpy 已经剔掉自带的 `adb.exe` / `AdbWinApi.dll` / `AdbWinUsbApi.dll`，统一用 `resources\platform-tools` 的 adb（通过 `ADB` 环境变量指过去），避免两个 adb 抢 5037 端口。如果是自己下载或指定的、目录里带 adb 的版本，抽屉里会多出「用本工具的 adb 连接」开关（默认勾选）。
 
 > 下载只认官方仓库 `Genymobile/scrcpy` 的 release，按 `SHA256SUMS.txt` 校验后解压，只保留最新一份；直连 GitHub 失败会自动走内置加速前缀，也可以自己在抽屉里填加速地址。
 
-> 启动时默认把 `ADB` 环境变量指向本工具用的 adb，避免 scrcpy 自带 adb 和 SDK 的 adb 抢 5037 端口、两边看到的设备不一致；不需要可以在抽屉里关掉。
-
-> 为什么不内置真推流：要自己往手机塞 `scrcpy-server.jar`、实现 socket 协议与关键帧丢弃。内置的截图流按「够测试用、零外部依赖」取舍，要高帧率就交给 scrcpy。
+> 为什么不内置真推流：要自己往手机塞 `scrcpy-server.jar`、实现 socket 协议与关键帧丢弃。内置的截图流按「够测试用、零外部依赖」取舍，要丝滑画面就交给 scrcpy。
 
 ### 5. 截图
 
@@ -299,7 +301,7 @@ git push origin v0.4.0     # 推 tag 即触发：打包 + 建 draft Release
 | 触发   | 推 `v*` tag → 打包 + 直接发布正式 Release；或在 Actions 页面手动 Run workflow → 只出构建产物                                                                                 |
 | 产出   | NSIS 安装包 `ADBManager-<版本>-Setup.exe`、便携版 `ADBManager-<版本>-Portable.exe`，同时作为 Artifacts 保留 30 天                                                             |
 | 版本号  | 以 tag 为准，工作流会写回 `package.json` 再打包；手动构建则沿用现有版本号                                                                                                           |
-| 随包资源 | `resources\platform-tools`、`resources\aapt2` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；scrcpy 默认不随包（解压后约 26 MB，会让安装包多约 11 MB），需要离线可用时放 `resources\scrcpy\`，否则在投屏页图标里下载 |
+| 随包资源 | `resources\platform-tools`、`resources\aapt2`、`resources\scrcpy` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；`resources\scrcpy` 是官方 v5.1 剔掉自带 adb 后的版本，约 17 MB，安装包因此大一点，换来开箱即用的投屏 |
 | 签名   | 没有证书，安装时 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行                                                                                                              |
 
 工作流文件：`.github\workflows\release-windows.yml`。
@@ -403,6 +405,8 @@ AdbManager/
 │  │  ├─ emulator.js   模拟器（AVD）发现、启停、删除
 │  │  ├─ transfer.js   上传/下载队列（并发、进度、取消、重试）
 │  │  ├─ scrcpy.js     scrcpy 定位/版本识别/下载校验/参数拼装/启动
+│  │  ├─ scrcpyWin.js  把 scrcpy 的窗口嵌进主窗口（常驻 PowerShell + Win32，无原生模块）
+│  │  ├─ toolchain.js  adb 选用（手动 / 随包 / ADB_PATH / PATH / SDK）
 │  │  ├─ ipc.js        渲染进程与主进程的接口
 │  │  └─ store.js      配置与已保存无线设备（JSON 持久化）
 │  ├─ preload/index.js contextBridge 安全桥
@@ -410,7 +414,7 @@ AdbManager/
 ├─ resources/
 │  ├─ platform-tools/adb.exe   随包 adb
 │  ├─ aapt2/aapt2.exe          随包 aapt2（解析应用名/图标/APK 元信息）
-│  └─ scrcpy/                  （可选）想离线内置就把解压后的 scrcpy 放这里，整体约 26 MB
+│  └─ scrcpy/                  随包 scrcpy v5.1（已剔除自带 adb，约 17 MB）
 ├─ scripts/            联调与自检脚本（见下）
 ├─ .github/workflows/release-windows.yml   推 tag 出 Windows 安装包
 ├─ 启动开发版.bat       菜单式启动脚本（GBK）
@@ -431,7 +435,9 @@ AdbManager/
 
 * 无线链路慢时截图 5–10 秒（1080×2400、USB 约 1 秒）
 
-* 投屏是截图流，滑动拖影明显；要流畅点工具栏的 scrcpy 图标，下载一份官方 scrcpy 拉起独立窗口
+* 投屏是截图流，滑动拖影明显；要流畅就点工具栏的 scrcpy 图标 → 「用 scrcpy 投屏」，画面会接进同一页
+
+* scrcpy 的窗口靠 Win32 `SetParent` 塞进主窗口：多显示器、超宽屏下位置偶尔要拖一下窗口才对齐；嵌进去后画面只能看和操作，不能单独拖动/缩放那块区域
 
 * 手机 → 电脑剪贴板需要 root 或装辅助 App，没做
 

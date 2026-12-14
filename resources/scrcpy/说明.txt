@@ -1,8 +1,11 @@
-想把 scrcpy 直接打进安装包（离线也能用）就把解压后的文件放在这个目录，
-也就是让 resources\scrcpy\scrcpy.exe 与 scrcpy-server 同级存在。
+这里随包内置了一份 scrcpy v5.1（官方 scrcpy-win64-v5.1.zip 解压后得到）。
 
-来源：https://github.com/Genymobile/scrcpy/releases 里的 scrcpy-win64-v<版本>.zip
-体积：zip 约 11 MB，解压后约 26 MB（安装包大约多 11 MB）
+为了不出现两个 adb 抢 5037 端口，已经删掉自带的这三个文件：
+  adb.exe / AdbWinApi.dll / AdbWinUsbApi.dll
+投屏时统一用 resources\platform-tools\adb.exe（通过 ADB 环境变量指过去）。
 
-不放也可以：投屏页右上角的 scrcpy 图标点开就能联网下载官方最新版，
-装到 %APPDATA%\ADB 手机管家\scrcpy\v<版本>，不占安装包体积。
+来源：https://github.com/Genymobile/scrcpy/releases
+体积：约 17 MB（安装包随之变大）
+
+这份是发版时定死的版本，投屏页图标里联网下载的新版本只会在它缺失/不可用时兜底，
+不会顶掉这里；要换随包版本就整包替换本目录（记得再删一次上面的三个 adb 文件）。

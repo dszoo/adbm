@@ -1,7 +1,8 @@
 'use strict'
 
 // scrcpy 管理：定位 / 版本识别 / 联网下载 / 参数拼装 / 启动
-// 查找顺序：设置里手动指定 → 已下载（userData/scrcpy/v*） → 随包 resources/scrcpy → PATH
+// 查找顺序：设置里手动指定 → 随包 resources/scrcpy → 已下载（userData/scrcpy/v*） → PATH
+// 随包那份是发版时定好的，下载版只在随包缺失时兜底。
 // 下载来源只有官方仓库 Genymobile/scrcpy，下载后按 SHA256SUMS.txt 校验再解压。
 
 const fs = require('fs')
@@ -141,7 +142,11 @@ function versionOf(exe) {
   return ver
 }
 
-/** 当前生效的 scrcpy：path 为空表示没装 */
+/** 当前生效的 scrcpy：path 为空表示没装
+ *  顺序固定为 手动 → 随包 → 已下载 → PATH：
+ *  随包那份是发版时定好的（已经剔除自带 adb，统一用 resources/platform-tools 的 adb），
+ *  下载的版本只在随包缺失时兜底，绝不会覆盖或顶掉随包版本。
+ */
 function resolve() {
   const cfg = settings()
   const manual = cfg.scrcpyPath || ''
@@ -152,17 +157,17 @@ function resolve() {
     source = 'manual'
   }
   if (!exe) {
-    const inst = installedDirs()[0]
-    if (inst) {
-      exe = path.join(inst.dir, 'scrcpy.exe')
-      source = 'downloaded'
-    }
-  }
-  if (!exe) {
     const b = fromBundle()
     if (b) {
       exe = b
       source = 'bundled'
+    }
+  }
+  if (!exe) {
+    const inst = installedDirs()[0]
+    if (inst) {
+      exe = path.join(inst.dir, 'scrcpy.exe')
+      source = 'downloaded'
     }
   }
   if (!exe) {
@@ -172,7 +177,8 @@ function resolve() {
       source = 'path'
     }
   }
-  const server = exe ? path.join(path.dirname(exe), 'scrcpy-server') : ''
+  const dir = exe ? path.dirname(exe) : ''
+  const server = dir ? path.join(dir, 'scrcpy-server') : ''
   return {
     path: exe,
     exists: !!exe,
@@ -180,7 +186,9 @@ function resolve() {
     version: exe ? versionOf(exe) : '',
     // 只找到 exe、同目录没有 scrcpy-server 的话跑不起来，UI 要提示「不完整」
     serverOk: exe ? exists(server) : false,
-    dir: exe ? path.dirname(exe) : '',
+    dir,
+    // scrcpy 目录里有没有自带 adb：有才需要「用本工具的 adb 连接」这个开关
+    dirAdb: dir ? exists(path.join(dir, 'adb.exe')) : false,
     installed: installedDirs().map((it) => it.ver)
   }
 }
@@ -233,31 +241,111 @@ function buildArgs(serial, cfg) {
     const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
     args.push(`--record=${path.join(recordDir(), `scrcpy-${ts}.mp4`)}`)
   }
+  // 标题固定，便于嵌入时按窗口标题兜底定位（正常走 pid）
+  args.push('--window-title=ADB手机管家 · scrcpy')
   return args
 }
 
-/** 拉起 scrcpy 窗口（不接管 stdio，关掉本工具不影响它） */
+let current = { pid: 0, serial: '', path: '', args: [] }
+
+/** 最近一次拉起的 scrcpy（嵌入/结束用）：进程已经退出就返回 null */
+function running() {
+  if (!current.pid) return null
+  try {
+    process.kill(current.pid, 0) // 只探活，不真发信号
+  } catch {
+    current = { pid: 0, serial: '', path: '', args: [] }
+    return null
+  }
+  return { ...current }
+}
+
+/** 结束最近一次拉起的 scrcpy，顺带把嵌入的窗口摘出去 */
+function stop() {
+  if (!current.pid) return false
+  try {
+    const win = require('./scrcpyWin')
+    if (win) win.detach()
+  } catch {
+    /* ignore */
+  }
+  try {
+    process.kill(current.pid)
+  } catch {
+    /* 已经退出了 */
+  }
+  current = { pid: 0, serial: '', path: '', args: [] }
+  return true
+}
+
+/** 拉起 scrcpy：后台运行，不弹命令行窗口（windowsHide），窗口随后被嵌进「投屏」页 */
 function launch(serial, patch = {}) {
   const r = resolve()
   if (!r.exists) throw new Error('没有可用的 scrcpy，先在 scrcpy 设置里下载或指定')
   if (!r.serverOk) throw new Error('scrcpy 不完整：同目录缺 scrcpy-server，重新下载一份')
+  if (current.pid) stop()
   const cfg = Object.keys(patch).length ? saveOpts(patch) : opts()
   const args = buildArgs(serial, cfg)
-  const env = { ...process.env }
+  // 只把系统必需的变量传给 scrcpy：Electron 自己的 ELECTRON_* / CHROME_* 传过去会让它行为异常
+  const env = {}
+  for (const k of [
+    'PATH',
+    'Path',
+    'SystemRoot',
+    'SYSTEMROOT',
+    'SYSTEMDRIVE',
+    'windir',
+    'TEMP',
+    'TMP',
+    'USERPROFILE',
+    'LOCALAPPDATA',
+    'APPDATA',
+    'PROGRAMDATA',
+    'PROCESSOR_ARCHITECTURE',
+    'NUMBER_OF_PROCESSORS',
+    'OS'
+  ]) {
+    if (process.env[k] !== undefined) env[k] = process.env[k]
+  }
+  // 统一用本工具的 adb（随包 platform-tools），除非用户在面板里显式取消
   if (cfg.useOwnAdb !== false) {
     const own = adb.getAdbPath ? adb.getAdbPath() : ''
-    // 用本工具的 adb，避免 scrcpy 自带 adb 与 SDK adb 抢 server 端口、看不到同一批设备
     if (own && exists(own)) env.ADB = own
+  }
+  // scrcpy 的 stdout/stderr 收进临时日志（每次启动重写），出问题时好查
+  let out = 'ignore'
+  try {
+    const logPath = path.join(app.getPath('temp'), 'adbtool-scrcpy.log')
+    out = fs.openSync(logPath, 'w')
+  } catch {
+    out = 'ignore'
   }
   const child = spawn(r.path, args, {
     cwd: r.dir,
-    detached: true,
-    windowsHide: false,
-    stdio: 'ignore',
+    // 不 detached：脱开后 scrcpy 拿不到控制台，嵌入时容易出幺蛾子；
+    // 退出由 before-quit 里的 stop() 负责，不会留孤儿进程。
+    detached: false,
+    windowsHide: true, // 关键：scrcpy.exe 是控制台程序，不隐藏就会先闪一个命令行窗口
+    stdio: ['ignore', out, out],
     env
   })
   child.unref()
-  return { pid: child.pid, args, path: r.path, version: r.version }
+  // 进程退出后把日志句柄关掉，免得每次启动都漏一个 fd
+  if (typeof out === 'number') {
+    try {
+      child.on('exit', () => {
+        try {
+          fs.closeSync(out)
+        } catch {
+          /* ignore */
+        }
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+  current = { pid: child.pid, serial, path: r.path, args }
+  return { pid: child.pid, args, path: r.path, version: r.version, dirAdb: r.dirAdb }
 }
 
 // ---------------------------------------------------------------- 下载
@@ -472,6 +560,8 @@ module.exports = {
   saveOpts,
   buildArgs,
   launch,
+  stop,
+  running,
   download,
   cancel,
   removeDownloaded,
