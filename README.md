@@ -2,7 +2,7 @@
 
 Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**无线调试优先**，随包带 `adb.exe`，目标机器不用装 Android SDK、不用装 Node（打包版）或只需要 Node 18+（跑源码）。
 
-- 九宫格页面：概览 / 应用 / 文件 / 投屏 / 性能 / 截图 / Logcat / 终端 / 工具
+- 十个页面：概览 / 应用 / 文件 / 投屏 / 性能 / 截图 / Logcat / 终端 / 工具 / 模拟器
 - 拖一个 `.apk` 到设备列表或投屏画面，松手即装
 - 投屏走截图流（免装 scrcpy），要 30 帧以上可外挂 scrcpy
 - 录屏 / Monkey 压测 / UI 层级拾取 / 存储 Top / 电池详情 / 快捷开关 / 一键测试报告
@@ -103,12 +103,24 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 | 快捷开关 | Wi-Fi / 蓝牙 / 移动数据 / 飞行模式 / 屏幕常亮 / 动画缩放（关闭省电、看卡顿更直观），以及屏幕超时设置 |
 | 报告导出 | 一页自适应样式的 HTML 测试报告（设备信息 + 应用清单前 500 + 崩溃/ANR 表 + 环境明细）、应用清单 CSV（带 BOM，Excel 不乱码） |
 
-### 9. Logcat / 终端
+### 9. 模拟器（AVD）
+
+选中 Android SDK 根目录后，自动列出本机的模拟器，双击即可启动，右键管全部操作。
+
+- **SDK 目录**：选一次记住（存 `settings.json` 的 `sdkPath`），之后自动识别；没选过时按 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`%LOCALAPPDATA%\Android\Sdk`、`D:\Env\Windows\android\sdk` 以及当前 adb 路径反推的顺序找
+- **AVD 来源**：读 `%USERPROFILE%\.android\avd\*.ini` 与各自的 `config.ini`（同时支持 `ANDROID_AVD_HOME`、`ANDROID_USER_HOME`），拿到显示名、API 与变体、ABI、分辨率、内存、CPU 核数、数据分区、GPU 模式
+- **运行状态**：拿 `adb devices` 里的 `emulator-NNNN` 逐个 `adb -s <serial> emu avd name` 反查 AVD 名，所以「运行中 / 未启动」和序列号都是真实状态，5 秒刷一次
+- **启动方式**：普通启动 / 冷启动（`-no-snapshot-load`）/ 无窗口（`-no-window`）/ 清除数据启动（`-wipe-data`）。用独立进程拉起 `emulator.exe`，关掉本工具不影响模拟器继续跑
+- **右键菜单**：启动、冷启动、无窗口启动、清除数据启动、停止、重启、设备详情、打开 AVD 目录、复制 AVD 名称、复制启动命令、删除这个模拟器（不可恢复，二次确认）
+- **面板右键**：重新扫描、选择 SDK 目录、打开 SDK 目录、打开 AVD 目录、全部停止（N）、复制 AVD 目录、刷新设备列表
+- 停在「模拟器」页且没有任何设备连接时，主区域不会退回空态，可以直接从空态点「打开模拟器列表」进来
+
+### 10. Logcat / 终端
 
 - Logcat：`threadtime` 实时抓取，按等级着色；过滤等级、tag、关键字（支持正则）、按包名只抓该进程（自动 `pidof`）；暂停（期间继续接收，恢复后补渲染）、清屏（同步清设备缓冲）、导出 `.log`；8000 行环形缓冲，界面最多渲染 1500–2000 行
 - 终端：交互式 shell，回车执行，`↑/↓` 翻历史；常用命令 chip（型号、电量、三方包、分辨率、前台界面、存储）；输出区分标准输出与错误
 
-### 10. 体验与排障
+### 11. 体验与排障
 
 - **命令日志**：所有 adb 调用环形记录 600 条（时间/命令/耗时/前几行输出），可过滤、复制全部、清空，单条右键「重放」或「复制命令」。2 秒轮询的 `devices -l`、`mdns services`、延迟探测不写日志
 - **一键诊断**：adb 路径是否存在、版本、`start-server`、5037 端口监听、在线/未授权设备、指令往返延迟、push 通道；结果按「好 / 注意 / 有问题」三色显示并给建议
@@ -212,6 +224,7 @@ AdbManager/
 │  │  ├─ index.js      窗口、设备轮询、无线自动重连、自检
 │  │  ├─ adb.js        adb.exe 调用层（设备/应用/文件/性能/Logcat/投屏/录屏/压测/UI 层级）
 │  │  ├─ appmeta.js    应用中文名与图标（aapt2 + 只读 APK 关键段 + 本地缓存）
+│  │  ├─ emulator.js   模拟器（AVD）发现、启停、删除
 │  │  ├─ transfer.js   上传/下载队列（并发、进度、取消、重试）
 │  │  ├─ ipc.js        渲染进程与主进程的接口
 │  │  └─ store.js      配置与已保存无线设备（JSON 持久化）
@@ -240,6 +253,8 @@ AdbManager/
 - 文件页删除是 `rm -rf`，`/`、`/sdcard`、`/data`、`/system` 等根目录在白名单里被拒，其它目录删了找不回来
 - Monkey 会真的乱点，建议只对测试包跑
 - Flutter / 游戏自绘界面在 UI 层级里只有一层容器，属正常
+- 模拟器页只列本机已有的 AVD：新建 AVD、改硬件参数仍要用 Android Studio 或 `sdkmanager`；删除 AVD 会连磁盘镜像一起删，不可恢复
+- 模拟器启动依赖所选的 SDK 里有 `emulator\emulator.exe`；没有 SDK 时列表能读出来但启动按钮不可用
 - 未做代码签名，首次运行 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行
 - 便携版单文件约 109 MB（Electron 运行时为主），首次解包 2–4 秒
 
@@ -250,7 +265,7 @@ AdbManager/
 所有自检脚本都直接跑 adb 层，不需要开界面；界面级检查用 `ADBTOOL_SMOKE` / `ADBTOOL_SELFTEST`（应用是单实例，跑之前先杀残留进程）。
 
 ```powershell
-# 界面级：跑九宫格各页并截图到 %TEMP%，日志 %TEMP%\adbtool-smoke.log（约 5-6 分钟）
+# 界面级：跑各页并截图到 %TEMP%，日志 %TEMP%\adbtool-smoke.log（约 5-6 分钟）
 Get-Process electron -EA SilentlyContinue | Stop-Process -Force
 $env:ADBTOOL_SMOKE='1'
 & .\node_modules\electron\dist\electron.exe .
@@ -260,6 +275,11 @@ $env:ADBTOOL_SMOKE='1'
 $env:ADBTOOL_SELFTEST='1'
 & .\node_modules\electron\dist\electron.exe .
 # 追加 $env:ADBTOOL_CLEAN='1' 会顺带执行「清理离线设备」
+
+# 只看模拟器页：SDK 识别 / AVD 列表 / 右键菜单，约 10 秒
+# 日志 %TEMP%\adbtool-emucheck.log，截图 %TEMP%\adbtool-st-emus.png
+$env:ADBTOOL_EMUCHECK='1'
+& .\node_modules\electron\dist\electron.exe .
 
 # 数据解析
 node scripts\probe.js
@@ -279,27 +299,3 @@ node scripts\check-mirror.js
 node scripts\check-preview.js
 ```
 
----
-
-## 七、Git
-
-仓库就是变更记录，README 不再维护版本日志。**发版信息看 `git log` 和 tag**。
-
-本地仓库已在项目根初始化，单分支 `main`，没有远端，工作区干净即代表「当前可用版本」。
-
-- 分支：`main` 保持可运行；改动走短分支或直接提交，提交前至少跑一遍 `node --check src\renderer\app.js src\main\*.js`（或对应文件的语法检查）
-- 提交信息：一句话说清「做了什么」，动词开头，例如
-  - `feat: 投屏页支持拖 apk 直装`
-  - `fix: 文件页右键菜单点选后不关闭`
-  - `docs: 补充投屏帧落盘的说明`
-  - `chore: 更新自检脚本`
-- 版本号只存在 `package.json` 的 `version`，产物命名也用它；打 tag 会触发 GitHub Actions 出安装包：`git tag -a v0.4.0 -m "文件页右键菜单"` + `git push origin v0.4.0`
-- 不提交的东西见 `.gitignore`：`node_modules/`、`dist/`（旧打包产物，保留在本地但不入库）、日志、临时文件
-- 行尾见 `.gitattributes`：源码与文档统一 LF 入库，`启动开发版.bat` 等批处理保持 CRLF；`resources` 里的 exe/dll 按二进制处理，不做换行转换
-- 随包二进制（`resources\platform-tools\adb.exe` 等）直接入库，拿到目录就能跑，不用再找 SDK
-
-```powershell
-git log --oneline --graph        # 看变更
-git status                       # 看工作区
-git diff                         # 看未提交改动
-```
