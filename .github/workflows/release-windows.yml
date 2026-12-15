@@ -1,7 +1,7 @@
 name: Release Windows Installer
 
 # 触发方式
-# 1) 推 tag（推荐）：git tag v1.0.2 && git push origin v1.0.2 → 自动打包 + 发布正式 Release
+# 1) 推 tag（推荐）：git tag v1.0.3 && git push origin v1.0.3 → 自动打包 + 发布正式 Release
 # 2) 手动：Actions 页面点 Run workflow，只产出构建产物（不建 Release）
 on:
   push:
