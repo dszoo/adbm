@@ -26,6 +26,10 @@
     ],
     "extraResources": [
       {
+        "from": "resources/icon.png",
+        "to": "icon.png"
+      },
+      {
         "from": "resources/platform-tools",
         "to": "platform-tools",
         "filter": [
@@ -48,6 +52,7 @@
       }
     ],
     "win": {
+      "icon": "resources/icon.ico",
       "target": [
         {
           "target": "portable",

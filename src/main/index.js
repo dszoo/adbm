@@ -30,6 +30,21 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.chris.adbmanager')
 }
 
+// 程序图标：打包后走 extraResources 里的 icon.png，开发时取仓库 resources 下那张
+function appIcon() {
+  const cands = []
+  if (process.resourcesPath) cands.push(path.join(process.resourcesPath, 'icon.png'))
+  cands.push(path.join(__dirname, '..', '..', 'resources', 'icon.png'))
+  for (const p of cands) {
+    try {
+      if (fs.existsSync(p)) return p
+    } catch {
+      /* ignore */
+    }
+  }
+  return undefined
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1320,
@@ -38,6 +53,7 @@ function createWindow() {
     minHeight: 660,
     backgroundColor: '#0d1017',
     title: 'ADB 手机管家',
+    icon: appIcon(),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
