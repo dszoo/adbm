@@ -245,9 +245,6 @@ function renderAdb(v) {
 
 // ------------------------------------------------------------ 设备列表
 
-// 标题右侧的状态标签已去掉：连接状态看下面的设备列表就够，折叠时标题更干净
-function updateWifiChip() {}
-
 function setWifiCollapsed(v, save) {
   const card = $('#wifiCard')
   if (!card) return
@@ -3356,14 +3353,6 @@ async function loadCrashes() {
 
 // ------------------------------------------------------------ 单应用跟踪
 
-function appTrackReset() {
-  const a = state.perf.app
-  if (a.timer) clearTimeout(a.timer)
-  state.perf.app = { pkg: '', running: false, timer: null, series: { fps: [], cpu: [], mem: [] }, last: null, tickN: 0, lastGfx: null }
-  renderAppTrack()
-  appTrackBtnSync()
-}
-
 function renderAppTrack() {
   const a = state.perf.app
   drawSpark($('#perfFpsChart'), a.series.fps, { max: 120, color: '#33cc7a' })
@@ -3890,18 +3879,6 @@ function shotZoomAt(factor, px, py) {
 function shotZoomCenter(factor) {
   const st = $('#shotStage')
   shotZoomAt(factor, st.clientWidth / 2, st.clientHeight / 2)
-}
-
-function shotReset() {
-  viewer.hasImg = false
-  viewer.x = 0
-  viewer.y = 0
-  viewer.scale = 1
-  viewer.fitMode = true
-  $('#shotImg').hidden = true
-  $('#shotImg').removeAttribute('src')
-  $('#shotEmpty').hidden = false
-  $('#shotZoom').textContent = '100%'
 }
 
 function bindShotViewer() {
