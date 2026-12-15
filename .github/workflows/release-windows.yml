@@ -74,13 +74,13 @@ jobs:
           test -n "$(ls dist/*-Portable.exe 2>/dev/null)" || { echo "缺少便携版"; exit 1; }
 
       - name: 上传构建产物
+        # 只留 exe：latest.yml / *.blockmap 是给 electron-updater 做增量更新用的，
+        # 本程序自己读 release API 拿安装包下载地址，用不上这两个文件，不发布也不留档。
         uses: actions/upload-artifact@v4
         with:
           name: adb-manager-windows-${{ steps.ver.outputs.version }}
           path: |
             dist/*.exe
-            dist/*.yml
-            dist/*.blockmap
           if-no-files-found: error
           retention-days: 30
 
@@ -94,7 +94,7 @@ jobs:
         run: |
           # 只把真实存在的文件递给 gh：* 没匹配到时会保留字面量，直接传会被 gh 当成路径
           FILES=()
-          for f in dist/*.exe dist/latest*.yml dist/*.blockmap; do
+          for f in dist/*.exe; do
             [ -f "$f" ] && FILES+=("$f")
           done
           if [ ${#FILES[@]} -eq 0 ]; then
