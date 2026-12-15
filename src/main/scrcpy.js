@@ -10,6 +10,7 @@ const path = require('path')
 const crypto = require('crypto')
 const { app } = require('electron')
 const { spawn, spawnSync } = require('child_process')
+const { psExe } = require('./ps')
 const adb = require('./adb')
 const store = require('./store')
 
@@ -513,12 +514,12 @@ function untar(zip, dest) {
   const r = spawnSync('tar', ['-xf', zip, '-C', dest], { windowsHide: true, encoding: 'utf8', timeout: 180000 })
   if (r.status === 0) return true
   const ps = spawnSync(
-    'powershell',
+    psExe(),
     ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${dest}' -Force`],
     { windowsHide: true, encoding: 'utf8', timeout: 180000 }
   )
   if (ps.status === 0) return true
-  throw new Error('解压失败：' + ((r.stderr || '') + (ps.stderr || '')).trim())
+  throw new Error('解压失败：' + ((ps.error ? ps.error.message + ' ' : '') + (r.stderr || '') + (ps.stderr || '')).trim())
 }
 
 function rmrf(p) {

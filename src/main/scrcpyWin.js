@@ -9,6 +9,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { spawn } = require('child_process')
+const { psExe } = require('./ps')
 
 const PS_SRC = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -190,10 +191,18 @@ function ensure() {
   if (child && !child.killed && child.stdin && !child.stdin.destroyed) return true
   try {
     child = spawn(
-      'powershell',
+      psExe(),
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile()],
       { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
     )
+    // spawn 的 ENOENT/EPERM 是异步事件，不接住会直接掀翻主进程
+    child.on('error', (e) => {
+      console.warn('[scrcpy 嵌入] PowerShell 启动失败：' + (e && e.message))
+      child = null
+      const list = waiters
+      waiters = []
+      for (const w of list) w(false)
+    })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (d) => {
       for (const line of String(d).split(/\r?\n/)) {
