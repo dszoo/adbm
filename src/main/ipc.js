@@ -74,6 +74,8 @@ function register(win) {
   handle('app:updateDownload', async (_e, kind) => update.download(kind === 'portable' || kind === 'setup' ? kind : undefined))
   handle('app:updateCancel', async () => update.cancel())
   handle('app:updateInstall', async (_e, file) => update.install(file))
+  // 便携版：等本进程退出后用新文件覆盖当前 exe 并重启（不弹控制台）
+  handle('app:updateApply', async (_e, file) => update.applyPortable(file))
   handle('app:updateReveal', async (_e, file) => update.reveal(file))
   handle('shell:openExternal', async (_e, url) => {
     const u = String(url || '')

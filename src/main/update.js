@@ -275,7 +275,7 @@ function install(file) {
   return true
 }
 
-/** 在资源管理器里定位刚下载的文件（便携版不走安装器，只提示替换） */
+/** 在资源管理器里定位刚下载的文件（便携版落在下载目录时的兜底） */
 function reveal(file) {
   const p = String(file || '')
   if (!p || !fs.existsSync(p)) throw new Error('文件不存在，请重新下载')
@@ -284,4 +284,58 @@ function reveal(file) {
   return true
 }
 
-module.exports = { check, download, cancel, install, reveal, onProgress, cmpVer, REPO }
+/** 当前便携 exe 的路径（安装版 / 开发态返回 null） */
+function portableTarget() {
+  const f = process.env.PORTABLE_EXECUTABLE_FILE
+  if (!f) return null
+  try {
+    return fs.existsSync(f) ? path.resolve(f) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 便携版一键原地替换：把一个隐藏的 wscript 帮手留在后台，等本进程退出后把新 exe 覆盖到当前 exe 上，
+ * 再重新启动它，然后本程序退出。全程没有控制台窗口。
+ * 帮手必须是 GUI 子系统进程（wscript）并且 detached：Electron 退出时会带走普通子进程，
+ * 而 powershell 这类控制台程序 detached 起又会因为没控制台静默退出——细节见 selfReplace.js。
+ * 前提是新文件就在当前便携程序所在目录（下载时已经保证）；目录不同就退回「打开所在文件夹」。
+ */
+function applyPortable(file) {
+  const p = String(file || '')
+  if (!p || !fs.existsSync(p)) throw new Error('安装文件不存在，请重新下载')
+  const target = portableTarget()
+  if (!target) throw new Error('当前不是便携版，无法原地替换')
+  const from = path.resolve(p)
+  if (from === target) throw new Error('新旧文件是同一个，无需替换')
+  if (path.dirname(from) !== path.dirname(target)) throw new Error('新文件不在程序目录里，只能手动替换')
+  const { spawn } = require('child_process')
+  const { replaceVbs } = require('./selfReplace')
+  const vbs = path.join(app.getPath('temp'), `adbm-update-${Date.now()}.vbs`)
+  fs.writeFileSync(vbs, replaceVbs(), 'utf8')
+  const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe')
+  try {
+    const child = spawn(wscript, [vbs, from, target], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    child.on('error', () => {
+      /* 帮手起不来：本进程照常退出，旧版本还在，用户可手动替换 */
+    })
+    child.unref()
+  } catch (e) {
+    throw new Error('无法启动替换程序：' + (e && e.message ? e.message : e))
+  }
+  setTimeout(() => {
+    try {
+      app.quit()
+    } catch {
+      /* ignore */
+    }
+  }, 900)
+  return true
+}
+
+module.exports = { check, download, cancel, install, reveal, applyPortable, onProgress, cmpVer, REPO }

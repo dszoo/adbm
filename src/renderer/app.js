@@ -829,13 +829,24 @@ function openSettings() {
     u.inAppDir = !!r.data.inAppDir
     updRender()
   })
-  // 安装版：启动安装包并退出；便携版没有安装器，只定位到文件、提示替换
+  // 安装版：启动安装包并退出；便携版：同目录就直接原地替换并重启，否则退回收拾文件
   $('#setUpdateInstall').addEventListener('click', async () => {
     const u = state.update
     if (!u.path) return
     if (u.mode === 'portable') {
-      const r = await api.app.updateReveal(u.path)
-      if (!r.ok) return toast('打开失败：' + r.error, 'error')
+      if (!u.inAppDir) {
+        const r = await api.app.updateReveal(u.path)
+        if (!r.ok) return toast('打开失败：' + r.error, 'error')
+        return
+      }
+      const btn = $('#setUpdateInstall')
+      btn.disabled = true
+      const r = await api.app.updateApply(u.path)
+      if (!r.ok) {
+        btn.disabled = false
+        return toast('替换失败：' + r.error, 'error')
+      }
+      toast('正在替换程序，本程序会自动退出并重启', 'success')
       return
     }
     const btn = $('#setUpdateInstall')
@@ -950,12 +961,12 @@ function updRender() {
         : '下载更新'
   inst.classList.toggle('hidden', u.phase !== 'done')
   inst.disabled = false
-  inst.textContent = portable ? '打开所在文件夹' : '立即安装'
+  inst.textContent = portable ? (u.inAppDir ? '立即更新' : '打开所在文件夹') : '立即安装'
   rel.classList.toggle('hidden', !u.hasUpdate)
   if (u.phase === 'done') {
     msg.innerHTML = portable
       ? u.inAppDir
-        ? `已下载 <b>v${esc(u.latest)}</b> 便携版，和当前程序在同一目录。退出本程序后运行它，旧文件可以直接删`
+        ? `已下载 <b>v${esc(u.latest)}</b> 便携版，点「立即更新」自动替换并重启（会先退出本程序）`
         : `已下载 <b>v${esc(u.latest)}</b> 便携版。退出本程序后运行它即可，旧文件可以直接删`
       : `已下载 <b>v${esc(u.latest)}</b>（当前 v${esc(u.current || '')}），点「立即安装」升级`
   } else if (busy) {
