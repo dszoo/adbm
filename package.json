@@ -71,10 +71,10 @@
           ]
         }
       ],
-      "artifactName": "ADBManager-${version}-Setup.${ext}"
+      "artifactName": "ADBManager-Setup.${ext}"
     },
     "portable": {
-      "artifactName": "ADBManager-${version}-Portable.${ext}"
+      "artifactName": "ADBManager-Portable.${ext}"
     },
     "nsis": {
       "oneClick": false,

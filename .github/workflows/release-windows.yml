@@ -1,7 +1,7 @@
 name: Release Windows Installer
 
 # 触发方式
-# 1) 推 tag（推荐）：git tag vX.Y.Z && git push origin vX.Y.Z → 自动打包 + 发布正式 Release（Release 标题只写程序名，不带版本号）
+# 1) 推 tag（推荐）：git tag vX.Y.Z && git push origin vX.Y.Z → 自动打包 + 发布正式 Release（标题带版本号，资产名不带）
 # 2) 手动：Actions 页面点 Run workflow，只产出构建产物（不建 Release）
 on:
   push:
@@ -105,10 +105,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             # tag 重跑：覆盖同名文件，并把之前遗留的草稿转成正式发布
             gh release upload "$TAG" "${FILES[@]}" --clobber
-            gh release edit "$TAG" --draft=false --title "ADB 手机管家"
+            gh release edit "$TAG" --draft=false --title "ADB 手机管家 $TAG"
           else
             gh release create "$TAG" "${FILES[@]}" \
-              --title "ADB 手机管家" \
+              --title "ADB 手机管家 $TAG" \
               --generate-notes \
               --latest
           fi
