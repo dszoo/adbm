@@ -48,7 +48,7 @@ const state = {
   settings: {},
   shots: [],
   // 检查更新 / 应用内下载：跨多次打开设置面板保留状态
-  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: '' },
+  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: '', mode: 'setup', inAppDir: false },
   perf: {
     running: false,
     timer: null,
@@ -766,7 +766,8 @@ function openSettings() {
     if (list.ok) onDevices(list.data)
   })
 
-  // 关于 / 检查更新：读当前版本，点按钮才联网查 GitHub release；发现新版可在应用内直接下载安装包
+  // 关于 / 检查更新：读当前版本，点按钮才联网查 GitHub release；发现新版可在应用内直接下载
+  // 便携版下便携包（存到便携 exe 所在目录），安装版下安装包（存到系统下载目录）
   api.app.version().then((r) => {
     if (r.ok) $('#setVer').textContent = 'v' + r.data.version
   })
@@ -782,14 +783,17 @@ function openSettings() {
       return
     }
     const d = r.data
+    const portable = d.mode === 'portable'
     state.update.hasUpdate = !!d.hasUpdate
     state.update.latest = d.latest || ''
     state.update.current = d.current || ''
     state.update.url = d.url || ''
+    state.update.mode = portable ? 'portable' : 'setup'
     if (d.hasUpdate) {
       if (state.update.phase !== 'done') state.update.phase = 'ready'
       const date = d.publishedAt ? new Date(d.publishedAt).toLocaleDateString('zh-CN') : ''
-      const size = d.setup && d.setup.size ? ` · 安装包 ${scFmtBytes(d.setup.size)}` : ''
+      const asset = portable ? d.portable : d.setup
+      const size = asset && asset.size ? ` · ${portable ? '便携版' : '安装包'} ${scFmtBytes(asset.size)}` : ''
       $('#setUpdateMsg').innerHTML = `发现新版 <b>v${esc(d.latest)}</b>（当前 v${esc(d.current)}）${
         date ? ' · ' + date : ''
       }${size}`
@@ -810,7 +814,7 @@ function openSettings() {
     u.got = 0
     u.pct = 0
     updRender()
-    const r = await api.app.updateDownload('setup')
+    const r = await api.app.updateDownload(u.mode)
     if (!r.ok) {
       u.phase = 'error'
       u.error = r.error
@@ -822,11 +826,18 @@ function openSettings() {
     u.name = r.data.name
     u.latest = r.data.version
     u.total = r.data.size
+    u.inAppDir = !!r.data.inAppDir
     updRender()
   })
+  // 安装版：启动安装包并退出；便携版没有安装器，只定位到文件、提示替换
   $('#setUpdateInstall').addEventListener('click', async () => {
     const u = state.update
     if (!u.path) return
+    if (u.mode === 'portable') {
+      const r = await api.app.updateReveal(u.path)
+      if (!r.ok) return toast('打开失败：' + r.error, 'error')
+      return
+    }
     const btn = $('#setUpdateInstall')
     btn.disabled = true
     const r = await api.app.updateInstall(u.path)
@@ -912,6 +923,7 @@ function updRender() {
   const rel = $('#setOpenRelease')
   if (!msg || !prog || !dl || !inst || !rel) return
   const u = state.update
+  const portable = u.mode === 'portable'
   const busy = u.phase === 'meta' || u.phase === 'downloading'
   prog.classList.toggle('hidden', !(busy || u.phase === 'done' || u.phase === 'error' || u.phase === 'cancel'))
   prog.classList.toggle('err', u.phase === 'error')
@@ -919,7 +931,7 @@ function updRender() {
   const txt = prog.querySelector('.sc-ptext')
   if (bar) bar.style.width = (u.phase === 'done' ? 100 : u.pct || 0) + '%'
   if (txt) {
-    if (u.phase === 'meta') txt.textContent = '正在获取安装包信息…'
+    if (u.phase === 'meta') txt.textContent = '正在获取下载信息…'
     else if (u.phase === 'downloading')
       txt.textContent = `${u.latest ? 'v' + u.latest + ' · ' : ''}${scFmtBytes(u.got)} / ${scFmtBytes(
         u.total
@@ -929,14 +941,27 @@ function updRender() {
     else if (u.phase === 'cancel') txt.textContent = '已取消下载'
   }
   dl.classList.toggle('hidden', !u.hasUpdate || u.phase === 'done')
-  dl.textContent = busy ? '取消下载' : u.phase === 'error' || u.phase === 'cancel' ? '重试下载' : '下载更新'
+  dl.textContent = busy
+    ? '取消下载'
+    : u.phase === 'error' || u.phase === 'cancel'
+      ? '重试下载'
+      : portable
+        ? '下载便携版'
+        : '下载更新'
   inst.classList.toggle('hidden', u.phase !== 'done')
   inst.disabled = false
+  inst.textContent = portable ? '打开所在文件夹' : '立即安装'
   rel.classList.toggle('hidden', !u.hasUpdate)
   if (u.phase === 'done') {
-    msg.innerHTML = `已下载 <b>v${esc(u.latest)}</b>（当前 v${esc(u.current || '')}），点「立即安装」升级`
+    msg.innerHTML = portable
+      ? u.inAppDir
+        ? `已下载 <b>v${esc(u.latest)}</b> 便携版，和当前程序在同一目录。退出本程序后运行它，旧文件可以直接删`
+        : `已下载 <b>v${esc(u.latest)}</b> 便携版。退出本程序后运行它即可，旧文件可以直接删`
+      : `已下载 <b>v${esc(u.latest)}</b>（当前 v${esc(u.current || '')}），点「立即安装」升级`
   } else if (busy) {
-    msg.innerHTML = `正在下载新版 <b>v${esc(u.latest || '')}</b>，完成后可直接安装`
+    msg.innerHTML = portable
+      ? `正在下载新版 <b>v${esc(u.latest || '')}</b> 便携版，完成后替换当前程序即可`
+      : `正在下载新版 <b>v${esc(u.latest || '')}</b>，完成后可直接安装`
   }
 }
 

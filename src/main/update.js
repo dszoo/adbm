@@ -83,8 +83,19 @@ function assetInfo(a) {
   }
 }
 
+/**
+ * 当前跑的是什么形态：便携版 / 安装版 / 开发运行。
+ * electron-builder 的 portable 包会注入 PORTABLE_EXECUTABLE_FILE / _DIR，安装版不会。
+ */
+function runtimeKind() {
+  if (process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR) return 'portable'
+  if (!app.isPackaged) return 'dev'
+  return 'setup'
+}
+
 async function check() {
   const current = app.getVersion()
+  const mode = runtimeKind()
   const j = await getJson(API)
   const latest = String(j.tag_name || '').replace(/^v/i, '')
   const assets = (j.assets || []).map(assetInfo)
@@ -94,6 +105,9 @@ async function check() {
     repo: REPO,
     current,
     latest,
+    mode,
+    // 便携版只认便携包，安装版只认安装包，避免下错类型
+    primary: mode === 'portable' ? portable : setup,
     hasUpdate: !!latest && cmpVer(latest, current) > 0,
     title: j.name || j.tag_name || '',
     notes: j.body || '',
@@ -175,19 +189,34 @@ async function downloadAsset(url, dest, expectSize, ver) {
 }
 
 /**
- * 下载新版安装包，落到系统「下载」目录。
- * kind: setup（安装版，默认）| portable（便携版）
+ * 下载新版，落到「该形态合适的位置」。
+ * kind: setup（安装版）| portable（便携版），不传则按当前运行形态自动选
+ * 便携版优先放到便携 exe 所在目录（同名新版本文件，不会覆盖正在运行的那个），
+ * 目录不可写（U 盘只读、Program Files）时退回系统「下载」目录。
  */
-async function download(kind = 'setup') {
+async function download(kind) {
   if (job) throw new Error('已经在下载了')
+  const auto = runtimeKind() === 'portable' ? 'portable' : 'setup'
+  const k = kind === 'portable' || kind === 'setup' ? kind : auto
   job = { abort: false }
   try {
     emit({ phase: 'meta' })
     const rel = await check()
     if (!rel.hasUpdate) throw new Error('已经是最新版本（v' + rel.current + '）')
-    const asset = kind === 'portable' ? rel.portable : rel.setup
-    if (!asset) throw new Error('这个版本没找到' + (kind === 'portable' ? '便携版' : '安装包'))
-    const dir = app.getPath('downloads')
+    const asset = k === 'portable' ? rel.portable : rel.setup
+    if (!asset) throw new Error('这个版本没找到' + (k === 'portable' ? '便携版' : '安装包'))
+    let dir = app.getPath('downloads')
+    let inAppDir = false
+    if (k === 'portable' && process.env.PORTABLE_EXECUTABLE_DIR) {
+      const pd = process.env.PORTABLE_EXECUTABLE_DIR
+      try {
+        fs.accessSync(pd, fs.constants.W_OK)
+        dir = pd
+        inAppDir = true
+      } catch {
+        /* 目录不可写就用下载目录 */
+      }
+    }
     fs.mkdirSync(dir, { recursive: true })
     const dest = path.join(dir, asset.name)
     const part = dest + '.part'
@@ -208,7 +237,7 @@ async function download(kind = 'setup') {
       /* ignore */
     }
     fs.renameSync(part, dest)
-    const data = { path: dest, name: asset.name, version: rel.latest, size: asset.size, kind }
+    const data = { path: dest, name: asset.name, version: rel.latest, size: asset.size, kind: k, inAppDir }
     emit({ phase: 'done', ...data })
     return data
   } catch (e) {
@@ -246,4 +275,13 @@ function install(file) {
   return true
 }
 
-module.exports = { check, download, cancel, install, onProgress, cmpVer, REPO }
+/** 在资源管理器里定位刚下载的文件（便携版不走安装器，只提示替换） */
+function reveal(file) {
+  const p = String(file || '')
+  if (!p || !fs.existsSync(p)) throw new Error('文件不存在，请重新下载')
+  const { shell } = require('electron')
+  shell.showItemInFolder(p)
+  return true
+}
+
+module.exports = { check, download, cancel, install, reveal, onProgress, cmpVer, REPO }
