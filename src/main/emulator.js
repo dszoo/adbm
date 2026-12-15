@@ -48,10 +48,14 @@ function sdkCandidates() {
 
 /** 当前生效的 SDK 根目录（设置里的优先，其次环境变量与常见位置） */
 function sdkPath() {
+  // 用户在设置里点过的目录说了算：哪怕里面还是空的（刚建好等着装组件），
+  // 也不能悄悄换成机器上另一个 SDK——那会让「装组件」装到别的 SDK 里去
+  const saved = cfg().sdkPath
+  if (saved && isDir(saved)) return path.resolve(saved)
   for (const c of sdkCandidates()) {
     if (looksLikeSdk(c)) return path.resolve(c)
   }
-  return cfg().sdkPath || ''
+  return ''
 }
 
 function emulatorExe() {
@@ -84,7 +88,16 @@ function info() {
 function setSdkPath(p) {
   const dir = p ? path.resolve(p) : ''
   if (dir && !looksLikeSdk(dir)) {
-    throw new Error('这个目录不像 Android SDK 根目录（里面要能看到 emulator 或 platform-tools）')
+    // 空目录是合法的：用户可以先建个空 SDK 目录，再用「SDK 组件」把 platform-tools 装进去
+    let empty = false
+    try {
+      empty = isDir(dir) && fs.readdirSync(dir).length === 0
+    } catch {
+      empty = false
+    }
+    if (!empty) {
+      throw new Error('这个目录既是空的、也看不到 emulator 或 platform-tools，不像 Android SDK 根目录')
+    }
   }
   store.setSetting('sdkPath', dir)
   return info()
@@ -119,6 +132,31 @@ function safeName(name) {
   const n = String(name || '').trim()
   if (!/^[\w.\- ]+$/.test(n)) throw new Error('AVD 名称不合法：' + n)
   return n
+}
+
+/**
+ * 上次启动时间：模拟器每次起都会重写 hardware-qemu.ini，
+ * 老版本/特殊启动方式留 emulator-user.ini、镜像文件、快照文件，取这些里最新的 mtime。
+ * 从来没启动过（一个都没有）返回空串。
+ */
+function lastBootAt(dir) {
+  const cands = [
+    'hardware-qemu.ini',
+    'emulator-user.ini',
+    'userdata-qemu.img',
+    path.join('snapshots', 'default_boot', 'snapshot.pb'),
+    path.join('snapshots', 'default_boot', 'ram.img')
+  ]
+  let best = 0
+  cands.forEach((rel) => {
+    try {
+      const st = fs.statSync(path.join(dir, rel))
+      if (st.isFile() && st.mtimeMs > best) best = st.mtimeMs
+    } catch {
+      // 没有就算了
+    }
+  })
+  return best ? new Date(best).toISOString() : ''
 }
 
 function readAvd(name) {
@@ -159,6 +197,7 @@ function readAvd(name) {
     playStore: String(conf['PlayStore.enabled'] || '') === 'true',
     disk: conf['disk.dataPartition.size'] || '',
     gpu: conf['hw.gpu.mode'] || '',
+    lastBoot: lastBootAt(dir),
     snapshot: {
       fastBoot: String(conf['fastboot.forceFastBoot'] || '') === 'yes',
       coldBoot: String(conf['fastboot.forceColdBoot'] || '') === 'yes'
@@ -420,51 +459,281 @@ async function saveConfig(name, patch) {
   return { name: avd, dir }
 }
 
-/** 找 sdkmanager：cmdline-tools/latest 优先，其次老 tools 目录 */
-function sdkManagerExe() {
-  const sdk = sdkPath()
-  if (!sdk) return null
-  const cands = [
-    path.join(sdk, 'cmdline-tools', 'latest', 'bin', 'sdkmanager.bat'),
-    path.join(sdk, 'cmdline-tools', 'bin', 'sdkmanager.bat'),
-    path.join(sdk, 'tools', 'bin', 'sdkmanager.bat')
-  ]
-  for (const p of cands) if (isFile(p)) return { p, sdk }
-  return null
+// ---------------------------------------------------------------- 新建 AVD
+// Android Studio 的「Add Device」列表来自它 sdklib 里的设备定义 xml；我们没有 IntelliJ 平台，
+// 所以构建期把那份定义导成 resources/device-profiles.json（见 scripts/devices-export.js），随包走。
+
+let profileCache = null
+
+function profilesFile() {
+  const cands = []
+  if (process.resourcesPath) cands.push(path.join(process.resourcesPath, 'device-profiles.json'))
+  cands.push(path.join(__dirname, '..', '..', 'resources', 'device-profiles.json'))
+  for (const p of cands) if (isFile(p)) return p
+  return ''
 }
 
-/**
- * 打开 sdkmanager。
- * 现在 cmdline-tools 的 sdkmanager 只有命令行、没有 --gui（实测新版传 --gui 只回一句 Unknown argument），
- * 所以开一个独立控制台窗口：先列一遍已装/可装组件，用户可以直接在里面敲 install / --licenses。
- * 注意：Electron 主进程没有控制台，直接 spawn 控制台程序不会有窗口，必须借 cmd 的 start 开新控制台。
- */
-function openSdkManager() {
-  const found = sdkManagerExe()
-  if (!found) {
-    throw new Error('这个 SDK 里没找到 sdkmanager（需要 cmdline-tools/latest/bin），可以用「选择目录」换个 SDK')
+/** 可选的设备定义（手机 / 平板 / 电视；XR、车机、手表、桌面不做） */
+function devices() {
+  if (profileCache) return profileCache
+  const f = profilesFile()
+  if (!f) return []
+  try {
+    const j = JSON.parse(fs.readFileSync(f, 'utf8'))
+    profileCache = (j.rows || []).filter((d) => ['phone', 'tablet', 'tv'].includes(d.form))
+  } catch {
+    profileCache = []
   }
-  const env = { ...process.env, ANDROID_SDK_ROOT: found.sdk, ANDROID_HOME: found.sdk }
-  const bat = path.join(os.tmpdir(), 'adbm-sdkmanager.bat')
-  const body =
-    '@echo off\r\n' +
-    'chcp 65001 >nul\r\n' +
-    'title Android SDK Manager\r\n' +
-    `set "ANDROID_SDK_ROOT=${found.sdk}"\r\n` +
-    `set "ANDROID_HOME=${found.sdk}"\r\n` +
-    `echo SDK: ${found.sdk}\r\n` +
-    'echo.\r\n' +
-    `"${found.p}" --list\r\n` +
-    'echo.\r\n' +
-    'echo 装组件： sdkmanager --install "platforms;android-35"\r\n' +
-    'echo 已装清单： sdkmanager --list_installed\r\n' +
-    // 末尾给一个 shell，窗口不会一跑完就关，可以接着敲命令
-    'cmd /k\r\n'
-  fs.writeFileSync(bat, body, 'utf8')
-  const cmdExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
-  const c = spawn(cmdExe, ['/c', 'start', '', bat], { cwd: found.sdk, env, detached: true, stdio: 'ignore' })
-  c.unref()
-  return { mode: 'console', cmd: found.p }
+  return profileCache
+}
+
+/** 本机已装的系统镜像（只认 x86 / x86_64，Windows 上跑 arm 镜像慢到没法用） */
+function systemImages() {
+  const sdk = sdkPath()
+  if (!sdk) return []
+  const root = path.join(sdk, 'system-images')
+  const out = []
+  let apis = []
+  try {
+    apis = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+  } catch {
+    return []
+  }
+  for (const api of apis) {
+    let tags = []
+    try {
+      tags = fs.readdirSync(path.join(root, api), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+    } catch {
+      continue
+    }
+    for (const tag of tags) {
+      let abis = []
+      try {
+        abis = fs.readdirSync(path.join(root, api, tag), { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+      } catch {
+        continue
+      }
+      for (const abi of abis) {
+        if (!/^x86(_64)?$/.test(abi)) continue
+        const dir = path.join(root, api, tag, abi)
+        // 空目录（删了一半的镜像）不算
+        if (!isFile(path.join(dir, 'system.img')) && !isFile(path.join(dir, 'package.xml'))) continue
+        out.push({
+          pkg: `system-images;${api};${tag};${abi}`,
+          api,
+          tag,
+          abi,
+          dir,
+          display: `${api.replace(/^android-/, 'Android ')} · ${tag} · ${abi}`,
+          play: /playstore/i.test(tag)
+        })
+      }
+    }
+  }
+  // 新的 API 在前，同 API 里 Play 镜像优先
+  out.sort((a, b) => {
+    const na = parseFloat(String(a.api).replace(/^android-/, '')) || 0
+    const nb = parseFloat(String(b.api).replace(/^android-/, '')) || 0
+    if (na !== nb) return nb - na
+    if (a.play !== b.play) return a.play ? -1 : 1
+    return a.tag.localeCompare(b.tag)
+  })
+  return out
+}
+
+function avdExists(name) {
+  const home = avdHome()
+  return isFile(path.join(home, name + '.ini')) || isDir(path.join(home, name + '.avd'))
+}
+
+/** 额外键值：一行一个 key=value，# 和 ; 开头当注释 */
+function parseExtra(text) {
+  const pairs = []
+  const bad = []
+  String(text || '')
+    .split(/\r?\n/)
+    .forEach((raw) => {
+      const line = raw.trim()
+      if (!line || line.startsWith('#') || line.startsWith(';')) return
+      const i = line.indexOf('=')
+      if (i <= 0) return bad.push(line)
+      const k = line.slice(0, i).trim()
+      const v = line.slice(i + 1).trim()
+      if (!/^[A-Za-z0-9_.\-]+$/.test(k)) return bad.push(line)
+      pairs.push([k, v])
+    })
+  return { pairs, bad }
+}
+
+// 这些键写岔了会直接把 AVD 弄坏，自定义参数不许覆盖它们
+const AVD_PROTECTED = [
+  'avdid',
+  'avd.ini.displayname',
+  'abi.type',
+  'hw.cpu.arch',
+  'hw.lcd.width',
+  'hw.lcd.height',
+  'hw.lcd.density',
+  'image.sysdir.1',
+  'target',
+  'tag.id',
+  'tag.display',
+  'tag.ids',
+  'tag.displaynames'
+]
+
+/**
+ * 新建一个 AVD（自己写 .ini + config.ini，不依赖 avdmanager / java）
+ * opts: { name, display, deviceId, imagePath, ram(MB), storageGb(G), cores, heap, gpu,
+ *         keyboard, deviceFrame, orientation, cameraBack, cameraFront, netSpeed, netDelay,
+ *         sdcardMb, audioInput, gps, battery, sensors, extra }
+ */
+function createAvd(opts = {}) {
+  const sdk = sdkPath()
+  if (!sdk) throw new Error('先选择 Android SDK 根目录')
+  const raw = String(opts.name || '').trim()
+  if (!raw) throw new Error('给模拟器起个名字')
+  // AVD 名会当目录名用，只放 ASCII 安全字符；想用中文写「显示名」
+  if (!/^[A-Za-z][A-Za-z0-9_.\-]{0,63}$/.test(raw)) {
+    throw new Error('名称要以字母开头，只能用字母、数字、下划线、点和短横线（最多 64 个字符）')
+  }
+  if (avdExists(raw)) throw new Error('已经有同名模拟器了：' + raw)
+
+  const dev = devices().find((d) => d.id === opts.deviceId)
+  if (!dev) throw new Error('没有这个设备定义：' + opts.deviceId)
+
+  const img = systemImages().find((i) => i.pkg === opts.imagePath)
+  if (!img) throw new Error('这个系统镜像在本机不存在：' + opts.imagePath)
+
+  const home = avdHome()
+  const dir = path.join(home, raw + '.avd')
+  const iniPath = path.join(home, raw + '.ini')
+  fs.mkdirSync(dir, { recursive: true })
+
+  const numOr = (v, min, max, def) => {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n <= 0) return def
+    return Math.min(max, Math.max(min, Math.round(n)))
+  }
+  const bool = (v, def) => {
+    if (v === undefined || v === null || String(v).trim() === '') return def
+    const s = String(v).trim().toLowerCase()
+    return s === 'yes' || s === 'true' || s === '1' || s === 'on' ? 'yes' : 'no'
+  }
+  const oneOf = (v, list, def) => {
+    const s = String(v || '').trim().toLowerCase()
+    return list.includes(s) ? s : def
+  }
+
+  const ram = numOr(opts.ram, 1024, 8192, 4096)
+  const cores = numOr(opts.cores, 1, 16, 4)
+  const heap = numOr(opts.heap, 16, 2048, 256)
+  // 老调用只给 storage(MB)，新界面给 storageGb
+  const hasGb = opts.storageGb !== undefined && String(opts.storageGb).trim() !== ''
+  const storageGb = hasGb
+    ? numOr(opts.storageGb, 1, 2048, 8)
+    : Math.max(1, Math.round(numOr(opts.storage, 512, 2097152, 8192) / 1024))
+  const sdcardMb = Number(opts.sdcardMb) > 0 ? numOr(opts.sdcardMb, 64, 131072, 512) : 0
+  const gpu = oneOf(opts.gpu, ['auto', 'host', 'swiftshader_indirect', 'angle_indirect', 'off'], 'auto')
+  const landscape = dev.form === 'tv' || dev.w > dev.h
+  const orient = oneOf(opts.orientation, ['auto', 'portrait', 'landscape'], 'auto')
+  const camera = ['emulated', 'none', 'webcam0']
+  const apiDir = img.api // android-37.0
+  const abi = img.abi
+  const tag = img.tag
+
+  const lines = [
+    'AvdId=' + raw,
+    'avd.ini.displayname=' + (opts.display || dev.name),
+    'avd.ini.encoding=UTF-8',
+    'abi.type=' + abi,
+    'hw.cpu.arch=' + abi,
+    'hw.cpu.ncore=' + cores,
+    'hw.ramSize=' + ram,
+    'vm.heapSize=' + heap,
+    // 界面按 GB 填，这里直接写 8G；模拟器认 G 也认 M
+    'disk.dataPartition.size=' + storageGb + 'G',
+    'hw.lcd.width=' + dev.w,
+    'hw.lcd.height=' + dev.h,
+    'hw.lcd.density=' + dev.dpi,
+    'hw.initialOrientation=' + (orient === 'auto' ? (landscape ? 'landscape' : 'portrait') : orient),
+    'skin.dynamic=yes',
+    'showDeviceFrame=' + bool(opts.deviceFrame, 'no'),
+    'hw.gpu.enabled=yes',
+    'hw.gpu.mode=' + gpu,
+    'hw.keyboard=' + bool(opts.keyboard, 'yes'),
+    'hw.mainKeys=no',
+    'hw.dPad=no',
+    'hw.trackBall=no',
+    'hw.battery=' + bool(opts.battery, 'yes'),
+    'hw.gps=' + bool(opts.gps, 'yes'),
+    'hw.audioInput=' + bool(opts.audioInput, 'yes'),
+    'hw.camera.back=' + oneOf(opts.cameraBack, camera, 'emulated'),
+    'hw.camera.front=' + oneOf(opts.cameraFront, camera, 'emulated'),
+    'hw.sensors.orientation=' + bool(opts.sensors, 'yes'),
+    'hw.sensors.magnetometer=' + bool(opts.sensors, 'yes'),
+    'hw.sensors.proximity=' + bool(opts.sensors, 'yes'),
+    'hw.sensors.accelerometer=' + bool(opts.sensors, 'yes'),
+    'hw.sensors.gyroscope=' + bool(opts.sensors, 'yes'),
+    'hw.sdCard=' + (sdcardMb ? 'yes' : 'no'),
+    'sdcard.size=' + (sdcardMb ? sdcardMb + 'M' : '0M'),
+    'hw.device.name=' + dev.id,
+    'hw.device.manufacturer=' + (dev.oem || 'Google'),
+    // 注意：这一项是「相对 SDK 根目录」的完整路径，system-images 前缀不能少，否则模拟器找不到镜像
+    'image.sysdir.1=' + ['system-images', apiDir, tag, abi, ''].join('\\'),
+    'tag.id=' + tag,
+    'tag.display=' + tag,
+    'tag.ids=' + tag,
+    'tag.displaynames=' + tag,
+    'PlayStore.enabled=' + (img.play ? 'true' : 'false'),
+    'target=' + apiDir,
+    'runtime.network.latency=' + oneOf(opts.netDelay, ['none', 'gprs', 'edge', 'umts'], 'none'),
+    'runtime.network.speed=' + oneOf(
+      opts.netSpeed,
+      ['full', 'gsm', 'hscsd', 'gprs', 'edge', 'umts', 'hsdpa', 'lte'],
+      'full'
+    )
+  ]
+
+  // 额外参数：覆盖同名键（受保护的键除外）
+  const extra = parseExtra(opts.extra)
+  let applied = 0
+  const ignored = extra.bad.slice()
+  if (extra.pairs.length) {
+    const map = new Map()
+    lines.forEach((l) => {
+      const i = l.indexOf('=')
+      map.set(l.slice(0, i), l.slice(i + 1))
+    })
+    extra.pairs.forEach(([k, v]) => {
+      if (AVD_PROTECTED.includes(k.toLowerCase())) {
+        ignored.push(k + '（受保护，已忽略）')
+        return
+      }
+      map.set(k, v)
+      applied++
+    })
+    if (applied) {
+      lines.length = 0
+      map.forEach((v, k) => lines.push(k + '=' + v))
+    }
+  }
+
+  fs.writeFileSync(path.join(dir, 'config.ini'), lines.join('\n') + '\n', 'utf8')
+  fs.writeFileSync(
+    iniPath,
+    ['avd.ini.encoding=UTF-8', 'path=' + dir, 'path.rel=avd\\' + raw + '.avd', 'target=' + apiDir, ''].join('\n'),
+    'utf8'
+  )
+  return {
+    ...readAvd(raw),
+    device: dev.id,
+    image: img.pkg,
+    extraKeys: applied,
+    ignoredExtra: ignored
+  }
 }
 
 module.exports = {
@@ -476,9 +745,10 @@ module.exports = {
   stop,
   remove,
   saveConfig,
+  devices,
+  systemImages,
+  createAvd,
   avdHome,
   sdkPath,
-  emulatorExe,
-  sdkManagerExe,
-  openSdkManager
+  emulatorExe
 }

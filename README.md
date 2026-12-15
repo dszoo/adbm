@@ -219,6 +219,8 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 
 * **运行状态**：拿 `adb devices` 里的 `emulator-NNNN` 逐个 `adb -s <serial> emu avd name` 反查 AVD 名，所以「运行中 / 未启动」和序列号都是真实状态，5 秒刷一次
 
+* **上次启动时间**：列表每行名称说明下面多一行小字「上次启动 今天 03:44 / 昨天 21:10 / 9月3日 14:02」，取 AVD 目录里 `hardware-qemu.ini`、`emulator-user.ini`、`userdata-qemu.img`、快照文件中最新的修改时间——不埋自己的记录，所以不管是从本工具、Android Studio 还是命令行启动的都能反映出来；从来没启动过的 AVD 没有这一行
+
 * **启动方式**：默认**后台启动**（工具栏「后台启动」勾选，存 `settings.json` 的 `emuHeadless`）——`-no-window` 拉起，不弹模拟器窗口、也不弹命令行黑框，起来之后自动切到「投屏」页并开始取帧，画面就在标签页里看；取消勾选或走右键「启动（弹模拟器窗口）」才弹模拟器自己的窗口
 
 * **其它启动变体**：冷启动（`-no-snapshot-load`）、清除数据启动（`-wipe-data`）。一律用独立进程拉起 `emulator.exe`，关掉本工具不影响模拟器继续跑
@@ -236,6 +238,14 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 * **防误触**：启动要几十秒、停止也要几秒，点下去按钮立刻变「启动中… / 停止中…」并禁用，状态胶囊同时显示转圈；等 `adb devices` 真的反映出新状态才解除（启动最多挂 180 秒、停止 30 秒，超时自动放开），期间双击、右键菜单里的同名操作都不响应。列表轮询不会被「切走标签页」打断，所以后台启动照样会在起来后跳投屏
 
 * 停在「模拟器」页且没有任何设备连接时，主区域不会退回空态，可以直接从空态点「打开模拟器列表」进来
+
+* **SDK 路径框内的三个图标**：从左到右是「打开目录」（在资源管理器里定位到当前 SDK 根目录）、「复制」（复制路径）、「管理」（打开下面的 SDK 组件抽屉）。没识别到 SDK 时三个图标一起变灰
+
+* **添加模拟器**：模拟器列表右键「添加模拟器…」→ 右侧滑出宽抽屉，左栏按「手机 / 平板 / 电视」筛（不做 XR、Automotive、Wear OS、Desktop），右侧是设备表（名称 / 是否推荐 Play 镜像 / API / 宽 / 高 / DPI），上面能按名字搜。选一台设备后自动填好默认名（如 `Pixel_10_API_37`）、内存 `4096` MB、存储 `8` GB 和系统镜像。系统镜像下面有一行说明：镜像由所选 SDK 提供，只列这个 SDK 的 `system-images` 里已装好的 x86 / x86_64 版本（ARM 镜像在 x86 主机上跑不起来），要装新的去「SDK 组件」或 Android Studio。设备定义来自随包的 `resources/device-profiles.json`（33 台，从 Android Studio `sdklib.jar` 里的 `devices/nexus/tv.xml` 导出，构建期生成，运行时不读 jar、不依赖 Java）。点「创建」直接手写 `.ini` + `config.ini`，不调 `avdmanager`、不需要 `JAVA_HOME`；`image.sysdir.1` 写的是相对 SDK 根的 `system-images\...` 完整路径（少了前缀模拟器会报「Cannot find AVD system path」秒退）。名字要符合 `[A-Za-z][A-Za-z0-9_.-]*` 且不能和已有 AVD 重名，创建完立刻出现在列表里，可以直接双击启动
+
+* **高级参数（默认折叠）**：展开后是 3 列 15 项，覆盖 `config.ini` 里常用且真会生效的键——CPU 核数 `hw.cpu.ncore`、应用堆 `vm.heapSize`、GPU 模式 `hw.gpu.mode`（auto / host / swiftshader_indirect / angle_indirect / off）、初始方向 `hw.initialOrientation`（auto 按设备横竖判断）、前后摄像头 `hw.camera.back/front`（emulated / none / webcam0）、网络速度 `runtime.network.speed` 与延迟 `runtime.network.latency`（模拟弱网）、SD 卡 `sdcard.size`（0 = 不要 SD 卡）、硬件键盘 `hw.keyboard`、设备外框 `showDeviceFrame`、麦克风 `hw.audioInput`、GPS、电池模拟、传感器（一次开关 `hw.sensors.*` 五项）。最下面还有「额外键值」文本框，一行一个 `key=value` 直接写进 `config.ini`，同名会覆盖上面的设置，方便设这里没列出来的键；`image.sysdir.1`、`abi.type`、`hw.lcd.*`、`target` 这些写岔了会弄坏 AVD 的键受保护、不会写入，被忽略的行会弹提示
+
+* **SDK 组件（自建 sdkmanager）**：SDK 路径框右侧的「管理」图标打开右侧抽屉，自己直连 Google 仓库清单装组件，不依赖 `sdkmanager`（它本身没有图形界面，Android Studio 里那套界面是 Studio 自己画的）。清单取 `repository2-3.xml`（`dl.google.com` 失败时自动换腾讯云镜像，本地缓存 6 小时），覆盖 `platform-tools` / `build-tools` / `platforms` / `emulator` / `cmdline-tools` 五类，系统镜像不在其中（动辄 1 GB，建 AVD 时用 Android Studio 装更省事）。每条按 `windows / x64` 挑归档，边下边算 sha1 与清单比对，再用系统自带 `tar` 解压落到对应目录（`build-tools/35.0.0`、`platforms/android-35`、`platform-tools`…），装完读目录里的 `source.properties` 判定「已安装 / 可更新」，进度行会实时显示阶段与百分比、可中途取消。预览版默认隐藏，需要时勾抽屉右上「预览版」；安装前要勾底部许可确认
 
 ### 10. Logcat / 终端
 
@@ -428,12 +438,15 @@ AdbManager/
 │  │  ├─ index.js      窗口、设备轮询、无线自动重连、自检
 │  │  ├─ adb.js        adb.exe 调用层（设备/应用/文件/性能/Logcat/投屏/录屏/压测/UI 层级）
 │  │  ├─ appmeta.js    应用中文名与图标（aapt2 + 只读 APK 关键段 + 本地缓存）
-│  │  ├─ emulator.js   模拟器（AVD）发现、启停、删除
+│  │  ├─ emulator.js   模拟器（AVD）发现、启停、删除、按设备定义新建 AVD
+│  │  ├─ sdk.js        SDK 组件：直连 Google 仓库清单下载、sha1 校验、解压落盘
 │  │  ├─ transfer.js   上传/下载队列（并发、进度、取消、重试）
 │  │  ├─ scrcpy.js     scrcpy 定位/版本识别/下载校验/参数拼装/启动
 │  │  ├─ scrcpyWin.js  把 scrcpy 的窗口嵌进主窗口（常驻 PowerShell + Win32，无原生模块）
 │  │  ├─ toolchain.js  adb 选用（手动 / 随包 / ADB_PATH / PATH / SDK）
-│  │  ├─ update.js     检查 GitHub release 有没有新版本
+│  │  ├─ ps.js        PowerShell 可执行路径（多架构兜底）
+│  │  ├─ update.js     检查 GitHub release 有没有新版本、便携版下载应用
+│  │  ├─ selfReplace.js 便携版「一键原地替换」的 VBS 生成（wscript 脱离主进程）
 │  │  ├─ ipc.js        渲染进程与主进程的接口
 │  │  └─ store.js      配置与已保存无线设备（JSON 持久化）
 │  ├─ preload/index.js contextBridge 安全桥
@@ -441,8 +454,9 @@ AdbManager/
 ├─ resources/
 │  ├─ platform-tools/adb.exe   随包 adb
 │  ├─ aapt2/aapt2.exe          随包 aapt2（解析应用名/图标/APK 元信息）
+│  ├─ device-profiles.json     随包设备定义（33 台手机/平板/电视，建 AVD 用）
 │  └─ scrcpy/                  随包 scrcpy v5.1（已剔除自带 adb，约 17 MB）
-├─ scripts/            联调与自检脚本（见下）
+├─ scripts/            联调与自检脚本（见下）、devices-export.js（从 sdklib.jar 导出设备定义）
 ├─ .github/workflows/release-windows.yml   推 tag 出 Windows 安装包
 ├─ adbm.bat            菜单式启动脚本（GBK）
 └─ package.json
@@ -478,7 +492,7 @@ AdbManager/
 
 * Flutter / 游戏自绘界面在 UI 层级里只有一层容器，属正常
 
-* 模拟器页只列本机已有的 AVD：新建 AVD、改硬件参数仍要用 Android Studio 或 `sdkmanager`；删除 AVD 会连磁盘镜像一起删，不可恢复
+* 模拟器页现在能直接新建 AVD，但**系统镜像不在自建下载器范围内**（一个镜像动辄 1 GB，且要跟 ARM/x86、Google APIs/Play 组合挑），本机一个 x86/x86_64 镜像都没有时只能去 Android Studio 装；删除 AVD 会连磁盘镜像一起删，不可恢复
 
 * 模拟器启动依赖所选的 SDK 里有 `emulator\emulator.exe`；没有 SDK 时列表能读出来但启动按钮不可用
 

@@ -2350,6 +2350,13 @@ body.file-drop-active .app-shell {
 .input-with-ico:has(.ico-in-group > .ico-in:not(.is-hidden) + .ico-in:not(.is-hidden)) > .input {
   padding-right: 58px;
 }
+/* 三个图标（打开目录 / 复制 / 管理组件）时再让开一点 */
+.input-with-ico:has(
+    .ico-in-group > .ico-in:not(.is-hidden) + .ico-in:not(.is-hidden) + .ico-in:not(.is-hidden)
+  )
+  > .input {
+  padding-right: 82px;
+}
 .ico-in-group {
   position: absolute;
   right: 3px;
@@ -2946,6 +2953,16 @@ body.file-drop-active .app-shell {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 上次启动时间：放在名称说明下面一层，没有就不渲染 */
+.emu-item .emu-last {
+  margin-top: 1px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--dim2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .emu-tag {
   font-size: 10.5px;
   color: #9fb4d0;
@@ -3124,4 +3141,398 @@ body.file-drop-active .app-shell {
 }
 .sc-progress.err .sc-bar > i {
   background: #ff5f57;
+}
+/* ---------- SDK 组件抽屉（自建 sdkmanager） ---------- */
+.sdk-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.sdk-top .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.chip-num {
+  margin-left: 5px;
+  font-size: 10px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+.sdk-sdkline {
+  font-size: 11px;
+  color: var(--dim);
+  padding: 6px 2px 8px;
+  word-break: break-all;
+}
+.sdk-sdkline.warn {
+  color: #f0b34b;
+}
+.sdk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sdk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #141a25;
+}
+.sdk-row.busy {
+  border-color: rgba(76, 141, 255, 0.5);
+  background: rgba(76, 141, 255, 0.08);
+}
+.sdk-main {
+  flex: 1;
+  min-width: 0;
+}
+.sdk-name {
+  font-size: 12.5px;
+  color: #dfe8f6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sdk-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid #2a3346;
+  color: #9fadc4;
+}
+.sdk-badge.pv {
+  color: #f0b34b;
+  border-color: rgba(240, 179, 75, 0.4);
+  background: rgba(240, 179, 75, 0.1);
+}
+.sdk-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sdk-sub .mono {
+  color: #93a4bd;
+}
+.sdk-foot-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.sdk-foot-note .link,
+.sdk-foot-note a {
+  color: var(--accent, #4c8dff);
+  text-decoration: none;
+}
+
+/* ---------------------------------------------------------------- 添加模拟器抽屉 */
+
+.drawer.drawer-wide {
+  width: 780px;
+}
+
+.aavd {
+  display: flex;
+  gap: 14px;
+  min-height: 280px;
+}
+
+.aavd-side {
+  flex: 0 0 118px;
+}
+
+.aavd-side-t {
+  font-size: 11px;
+  color: var(--dim2);
+  letter-spacing: 0.04em;
+  margin-bottom: 8px;
+}
+
+.aavd-forms {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.aavd-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.aavd-form:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+
+.aavd-form .radio {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1.5px solid var(--line2, #3a4458);
+}
+
+.aavd-form.active {
+  background: rgba(76, 141, 255, 0.14);
+  color: var(--text);
+}
+
+.aavd-form.active .radio {
+  border-color: var(--accent, #4c8dff);
+  box-shadow: inset 0 0 0 3px var(--accent, #4c8dff);
+}
+
+.aavd-form-n {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--dim2);
+  font-variant-numeric: tabular-nums;
+}
+
+.aavd-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aavd-list {
+  flex: 1;
+  min-height: 220px;
+  max-height: min(48vh, 430px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(10, 15, 24, 0.5);
+}
+
+.aavd-head,
+.aavd-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px 52px 54px 54px 66px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+}
+
+.aavd-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 28px;
+  font-size: 11px;
+  color: var(--dim2);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg2);
+}
+
+.aavd-row {
+  height: 30px;
+  font-size: 12.5px;
+  color: var(--dim);
+  cursor: pointer;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.aavd-row:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+
+.aavd-row.sel {
+  background: rgba(40, 92, 200, 0.42);
+  color: #fff;
+}
+
+.aavd-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aavd-c {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.92;
+}
+
+.aavd-play {
+  color: var(--accent, #4c8dff);
+  font-size: 10px;
+}
+
+.aavd-opts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin-top: 14px;
+}
+
+.aavd-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aavd-opt > span {
+  flex: 0 0 56px;
+  font-size: 11.5px;
+  color: var(--dim2);
+}
+
+.aavd-opt.narrow > span {
+  flex-basis: 56px;
+}
+
+.aavd-opt.wide {
+  grid-column: span 2;
+}
+
+.aavd-opt .input,
+.aavd-opt select {
+  min-width: 0;
+  flex: 1;
+}
+
+/* 设备表撑满抽屉，名称/镜像等输入区贴底 */
+.drawer-body:has(> .aavd) {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.drawer-body:has(> .aavd) .aavd {
+  flex: 1 1 auto;
+  min-height: 300px;
+}
+
+.drawer-body:has(> .aavd) .aavd-list {
+  max-height: min(46vh, 460px);
+}
+
+.aavd-opts {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+}
+
+.aavd-hint {
+  grid-column: span 2;
+  margin-top: -2px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--dim2);
+}
+
+.aavd-adv {
+  flex: 0 0 auto;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.aavd-adv > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  color: var(--dim);
+  user-select: none;
+}
+
+.aavd-adv > summary::-webkit-details-marker {
+  display: none;
+}
+
+.aavd-adv > summary::before {
+  content: '▸';
+  font-size: 10px;
+  color: var(--dim2);
+  transition: transform 0.14s ease;
+}
+
+.aavd-adv[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.aavd-adv > summary:hover {
+  color: var(--text);
+}
+
+.aavd-adv-sub {
+  font-size: 11px;
+  color: var(--dim2);
+}
+
+.aavd-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.aavd-grid-i {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--dim2);
+}
+
+.aavd-grid-i .input {
+  width: 100%;
+  min-width: 0;
+}
+
+.aavd-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--dim2);
+}
+
+.aavd-extra textarea {
+  padding: 8px 10px;
+  resize: vertical;
+  min-height: 62px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  .drawer.drawer-wide {
+    width: 92vw;
+  }
+  .aavd-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

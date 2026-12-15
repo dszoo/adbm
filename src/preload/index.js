@@ -217,8 +217,18 @@ contextBridge.exposeInMainWorld('api', {
     remove: (name) => invoke('emu:remove', name),
     saveConfig: (name, patch) => invoke('emu:saveConfig', name, patch),
     reveal: (name) => invoke('emu:reveal', name),
-    openSdk: () => invoke('emu:openSdk'),
-    sdkManager: () => invoke('emu:sdkManager')
+    devices: () => invoke('emu:devices'),
+    images: () => invoke('emu:images'),
+    create: (opts) => invoke('emu:create', opts),
+    openSdk: () => invoke('emu:openSdk')
+  },
+
+  // SDK 组件（自建：直连 Google 仓库清单下载，不走 sdkmanager）
+  sdk: {
+    catalog: (opts) => invoke('sdk:catalog', opts),
+    install: (pkgPath) => invoke('sdk:install', pkgPath),
+    cancel: () => invoke('sdk:cancel'),
+    onProgress: (cb) => on('sdk:progress', cb)
   },
 
   logcat: {

@@ -8,6 +8,7 @@ const store = require('./store')
 const appmeta = require('./appmeta')
 const transfer = require('./transfer')
 const emulator = require('./emulator')
+const sdk = require('./sdk')
 const scrcpy = require('./scrcpy')
 const scrcpyWin = require('./scrcpyWin')
 const update = require('./update')
@@ -48,6 +49,10 @@ function register(win) {
   // 应用内下载新版的进度
   update.onProgress((p) => {
     if (win && !win.isDestroyed()) win.webContents.send('app:updateProgress', p)
+  })
+  // SDK 组件下载的进度
+  sdk.onProgress((p) => {
+    if (win && !win.isDestroyed()) win.webContents.send('sdk:progress', p)
   })
 
   // ---------------------------------------------------------- 基础
@@ -727,7 +732,15 @@ function register(win) {
     return i.sdkPath
   })
 
-  handle('emu:sdkManager', async () => emulator.openSdkManager())
+  // 新建模拟器：设备定义来自随包 JSON，系统镜像扫本机 SDK
+  handle('emu:devices', async () => emulator.devices())
+  handle('emu:images', async () => emulator.systemImages())
+  handle('emu:create', async (_e, opts) => emulator.createAvd(opts || {}))
+
+  // SDK 组件：自己读仓库 XML 直连下载，不依赖 sdkmanager
+  handle('sdk:catalog', async (_e, opts) => sdk.catalog(emulator.sdkPath(), opts || {}))
+  handle('sdk:install', async (_e, pkgPath) => sdk.install(pkgPath, emulator.sdkPath()))
+  handle('sdk:cancel', async () => sdk.cancel())
 
   // ---------------------------------------------------------- 杂项
   handle('shell:openPath', async (_e, p) => {

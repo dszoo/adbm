@@ -49,6 +49,8 @@ const state = {
   shots: [],
   // 检查更新 / 应用内下载：跨多次打开设置面板保留状态
   update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: '', mode: 'setup', inAppDir: false },
+  // SDK 组件抽屉：清单、筛选、正在装的包、最后一次进度
+  sdk: { rows: [], families: [], sdk: '', filter: 'all', preview: false, accept: false, busy: '', prog: null },
   perf: {
     running: false,
     timer: null,
@@ -606,6 +608,7 @@ function openUtil(title, sub, bodyHtml, footHtml) {
 
 function closeUtil() {
   $('#utilDrawer').classList.add('hidden')
+  $('#utilDrawer').classList.remove('drawer-wide')
   if ($('#appDrawer').classList.contains('hidden')) $('#utilMask').classList.add('hidden')
   $('#utilDrawer').setAttribute('aria-hidden', 'true')
   if (typeof scEmbedNudge === 'function') scEmbedNudge()
@@ -5452,6 +5455,24 @@ function emuSettlePending(list) {
   state.emu.pending = left
 }
 
+/** 上次启动时间：今天 / 昨天 / M月D日 / 跨年带年份 */
+function emuLastBootText(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const hm = pad(d.getHours()) + ':' + pad(d.getMinutes())
+  if (now - d < 60 * 1000) return '刚刚'
+  if (now - d < 60 * 60 * 1000) return Math.max(1, Math.round((now - d) / 60000)) + ' 分钟前'
+  if (d.toDateString() === now.toDateString()) return '今天 ' + hm
+  const y = new Date(now)
+  y.setDate(now.getDate() - 1)
+  if (d.toDateString() === y.toDateString()) return '昨天 ' + hm
+  if (d.getFullYear() === now.getFullYear()) return d.getMonth() + 1 + '月' + d.getDate() + '日 ' + hm
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日'
+}
+
 function renderEmus() {
   const box = $('#emuList')
   if (!box) return
@@ -5467,7 +5488,9 @@ function renderEmus() {
   }
   const stopAll = $('#emuStopAll')
   if (stopAll) stopAll.disabled = !running
-  // SDK 路径右侧的两个图标：没路径时没法复制、也找不到 sdkmanager
+  // SDK 路径右侧的三个图标：没路径时没法打开、复制，也没法管理组件
+  const sdkOpen = $('#emuSdkOpen')
+  if (sdkOpen) sdkOpen.disabled = !state.emu.sdk
   const sdkCopy = $('#emuSdkCopy')
   if (sdkCopy) sdkCopy.disabled = !state.emu.sdk
   const sdkMgr = $('#emuSdkManager')
@@ -5489,6 +5512,10 @@ function renderEmus() {
       const tagLine = [api, a.variant ? esc(a.variant) : '', a.playStore ? 'Play 商店' : ''].filter(Boolean).join(' · ')
       const pend = emuPending(a.name)
       const pendAct = pend ? pend.act : ''
+      const lastTxt = emuLastBootText(a.lastBoot)
+      const lastLine = lastTxt
+        ? `<div class="emu-last" title="${esc(a.lastBoot ? new Date(a.lastBoot).toLocaleString() : '')}">上次启动 ${esc(lastTxt)}</div>`
+        : ''
       const stateText = pendAct === 'start' ? '启动中' : pendAct === 'stop' ? '停止中' : a.running ? '运行中' : '未启动'
       const stateCls = pendAct ? 'st-pending' : a.running ? 'st-device' : 'st-idle'
       const btnText = pendAct === 'start' ? '启动中…' : pendAct === 'stop' ? '停止中…' : a.running ? '停止' : '启动'
@@ -5498,6 +5525,7 @@ function renderEmus() {
         <div class="emu-main">
           <div class="dname">${esc(a.display || a.name)}${tagLine ? `<span class="emu-tag">${tagLine}</span>` : ''}</div>
           <div class="dserial">${esc(a.name)}${meta ? ' · ' + esc(meta) : ''}</div>
+          ${lastLine}
         </div>
         <span class="dstate ${stateCls}">${pendAct ? '<span class="spinner"></span>' : ''}${stateText}</span>
         <span class="emu-serial">${a.serial ? esc(a.serial) : ''}</span>
@@ -5837,6 +5865,8 @@ function emuRowMenu(evt, name) {
 function emuPanelMenu(evt) {
   const running = state.emu.avds.filter((a) => a.running).length
   showMenu(evt, [
+    { label: '添加模拟器…', onClick: () => openAddAvdDrawer() },
+    { sep: true },
     { label: '重新扫描列表', onClick: () => emuLoad() },
     { label: '选择 SDK 根目录…', onClick: () => emuPickSdk() },
     { label: '打开 SDK 目录', disabled: !state.emu.sdkOk, onClick: () => api.emu.openSdk() },
@@ -5879,19 +5909,17 @@ function bindEmu() {
   $('#emuSdk').addEventListener('click', () => {
     if (!state.emu.sdk) emuPickSdk()
   })
+  $('#emuSdkOpen').addEventListener('click', () => {
+    if ($('#emuSdkOpen').disabled) return
+    api.emu.openSdk()
+  })
   $('#emuSdkCopy').addEventListener('click', () => {
     const p = ($('#emuSdk').value || '').trim()
     if (!p) return toast('还没有检测到 SDK 路径', 'error')
     copyText(p, 'SDK 路径已复制')
   })
-  $('#emuSdkManager').addEventListener('click', async () => {
-    const btn = $('#emuSdkManager')
-    if (btn.disabled) return
-    btn.disabled = true
-    const r = await api.emu.sdkManager()
-    btn.disabled = false
-    if (!r.ok) return toast('打开 sdkmanager 失败：' + r.error, 'error')
-    toast('已打开 sdkmanager（命令行窗口，可直接敲 install / list_installed）', 'success')
+  $('#emuSdkManager').addEventListener('click', () => {
+    if (!$('#emuSdkManager').disabled) openSdkDrawer()
   })
   $('#emuList').addEventListener('contextmenu', (e) => {
     if (e.target.closest('.emu-item')) return
@@ -5915,6 +5943,541 @@ function emusOnShow() {
 function emusOffShow() {
   clearInterval(state.emu.timer)
   state.emu.timer = null
+}
+
+// ------------------------------------------------------------ SDK 组件（自建，直连仓库下载）
+
+const SDK_DRAWER_TITLE = 'SDK 组件'
+
+function openSdkDrawer() {
+  const body = `
+    <div class="sdk-top">
+      <div class="chips" id="sdkChips"></div>
+      <label class="mini-toggle" title="预览版（beta / dev）通常不稳定，只在需要时打开">
+        <input type="checkbox" id="sdkPreview"${state.sdk.preview ? ' checked' : ''} /><span>预览版</span>
+      </label>
+    </div>
+    <div id="sdkProg" class="sc-progress hidden"><div class="sc-bar"><i></i></div><div class="sc-ptext"></div></div>
+    <div id="sdkList" class="sdk-list"><div class="drawer-loading">读取仓库清单…</div></div>
+    <div class="sdk-foot-note">
+      <label class="mini-toggle">
+        <input type="checkbox" id="sdkAccept"${state.sdk.accept ? ' checked' : ''} />
+        <span>安装即表示同意 <a href="#" id="sdkLicense" class="link">Android SDK 许可协议</a></span>
+      </label>
+    </div>`
+  openUtil(
+    SDK_DRAWER_TITLE,
+    '直连 Google 仓库清单下载，不再调 sdkmanager',
+    body,
+    '<button class="btn ghost" id="sdkRefresh">刷新清单</button><button class="btn ghost" id="utilFootClose">关闭</button>'
+  )
+  $('#utilFootClose').addEventListener('click', closeUtil)
+  $('#sdkRefresh').addEventListener('click', () => sdkLoad({ force: true }))
+  $('#sdkPreview').addEventListener('change', (e) => {
+    state.sdk.preview = e.target.checked
+    sdkLoad({ force: false })
+  })
+  $('#sdkAccept').addEventListener('change', (e) => {
+    state.sdk.accept = e.target.checked
+  })
+  $('#sdkLicense').addEventListener('click', (e) => {
+    e.preventDefault()
+    api.misc.openExternal('https://developer.android.com/studio/terms')
+  })
+  $('#sdkChips').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fam]')
+    if (!b) return
+    state.sdk.filter = b.dataset.fam
+    sdkRender()
+  })
+  $('#sdkList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-pkg]')
+    if (!btn) return
+    const pkg = btn.dataset.pkg
+    if (btn.dataset.act === 'cancel') {
+      await api.sdk.cancel()
+      return
+    }
+    sdkInstall(pkg)
+  })
+  sdkLoad({ force: false })
+}
+
+async function sdkLoad(opts = {}) {
+  const list = $('#sdkList')
+  if (!list) return
+  state.sdk.loading = true
+  if (!state.sdk.rows.length) list.innerHTML = '<div class="drawer-loading">读取仓库清单…</div>'
+  const r = await api.sdk.catalog({ force: !!opts.force, preview: state.sdk.preview })
+  state.sdk.loading = false
+  if (!r.ok) {
+    list.innerHTML = `<div class="fs-err">读取清单失败：${esc(r.error)}</div>`
+    return
+  }
+  state.sdk.rows = r.data.rows || []
+  state.sdk.families = r.data.families || []
+  state.sdk.sdk = r.data.sdk || ''
+  state.sdk.cached = !!r.data.cached
+  sdkRender()
+}
+
+/** 每个分组默认只露出「已装的 + 两个最新的」；点进某个分组则列出该组全部版本 */
+function sdkVisibleRows() {
+  const rows = state.sdk.rows
+  const fam = state.sdk.filter
+  const byFam = {}
+  for (const r of rows) {
+    if (fam !== 'all' && r.family !== fam) continue
+    ;(byFam[r.family] = byFam[r.family] || []).push(r)
+  }
+  const out = []
+  for (const f of Object.keys(byFam)) {
+    const list = byFam[f]
+    if (fam !== 'all') {
+      out.push(...list)
+      continue
+    }
+    const shown = new Set()
+    for (const r of list) {
+      if (r.state !== 'install') {
+        out.push(r)
+        shown.add(r.path)
+      }
+    }
+    let extra = 0
+    for (const r of list) {
+      if (shown.has(r.path)) continue
+      if (extra >= 2) break
+      out.push(r)
+      extra++
+    }
+  }
+  return out
+}
+
+function sdkRender() {
+  const chips = $('#sdkChips')
+  const list = $('#sdkList')
+  if (!chips || !list) return
+  const sdk = state.sdk.sdk
+  const count = (fam) => state.sdk.rows.filter((r) => fam === 'all' || r.family === fam).length
+  const fams = [{ id: 'all', label: '全部' }, ...state.sdk.families]
+  chips.innerHTML = fams
+    .map(
+      (f) =>
+        `<button class="btn chip ${state.sdk.filter === f.id ? 'active' : ''}" data-fam="${esc(f.id)}"${
+          f.id === 'all' ? '' : ` title="${esc(f.hint || '')}"`
+        }>${esc(f.label)}<span class="chip-num">${count(f.id)}</span></button>`
+    )
+    .join('')
+
+  const head = sdk
+    ? ''
+    : `<div class="sdk-sdkline warn">还没有选择 Android SDK 根目录，先回「模拟器」页点「选择目录」，这里只能看清单</div>`
+
+  const rows = sdkVisibleRows()
+  if (!rows.length) {
+    list.innerHTML = head + '<div class="empty-mini">没有可显示的组件</div>'
+    return
+  }
+  const body = rows
+    .map((r) => {
+      const busy = state.sdk.busy === r.path
+      let btn
+      if (busy) btn = `<button class="btn ghost sm" data-pkg="${esc(r.path)}" data-act="cancel">取消</button>`
+      else if (r.state === 'installed')
+        btn = `<button class="btn ghost sm" disabled>已安装</button>`
+      else if (r.state === 'update')
+        btn = `<button class="btn ghost sm" data-pkg="${esc(r.path)}"${sdk ? '' : ' disabled'}>更新</button>`
+      else btn = `<button class="btn primary sm" data-pkg="${esc(r.path)}"${sdk ? '' : ' disabled'}>安装</button>`
+      // 平台装的是 API 等级，写「v37」容易被当成版本号
+      const fmt = (v) => (r.family === 'platforms' ? `API ${esc(v)}` : `v${esc(v)}`)
+      const ver =
+        r.state === 'update'
+          ? `<b>${fmt(r.version)}</b> <span class="dim">（已装 ${fmt(r.installed)}）</span>`
+          : r.state === 'installed'
+            ? `<span class="dim">${fmt(r.installed || r.version)}</span>`
+            : `<b>${fmt(r.version)}</b>`
+      const size = r.size ? ` · ${scFmtBytes(r.size)}` : ''
+      return `<div class="sdk-row ${busy ? 'busy' : ''}">
+        <div class="sdk-main">
+          <div class="sdk-name">${esc(r.name)}${r.preview ? '<span class="sdk-badge pv">预览</span>' : ''}</div>
+          <div class="sdk-sub"><span class="mono">${esc(r.path)}</span> · ${ver}${size}</div>
+        </div>
+        ${btn}
+      </div>`
+    })
+    .join('')
+  list.innerHTML = head + body
+}
+
+async function sdkInstall(pkg) {
+  if (!state.sdk.accept) return toast('先勾选同意 Android SDK 许可协议', 'error')
+  if (state.sdk.busy) return toast('已经有一个组件在下')
+  state.sdk.busy = pkg
+  sdkProgShow('正在准备…', 1)
+  sdkRender()
+  const r = await api.sdk.install(pkg)
+  state.sdk.busy = ''
+  if (!r.ok) {
+    if (/取消/.test(r.error || '')) {
+      toast('已取消下载')
+      sdkRender()
+      return
+    }
+    toast('安装失败：' + r.error, 'error')
+    sdkRender()
+    return
+  }
+  toast(`${pkg} 已装好`, 'success')
+  await sdkLoad({ force: false })
+}
+
+function sdkProgShow(text, pct) {
+  const box = $('#sdkProg')
+  if (!box) return
+  box.classList.remove('hidden', 'err')
+  const bar = box.querySelector('.sc-bar > i')
+  const txt = box.querySelector('.sc-ptext')
+  if (bar) bar.style.width = (pct || 0) + '%'
+  if (txt && text) txt.textContent = text
+}
+
+/** 主进程推过来的下载进度：抽屉关着也照收，重开时按 state.sdk.prog 还原 */
+let sdkProgTimer = 0
+function sdkOnProgress(p) {
+  if (!p || !p.phase) return
+  state.sdk.prog = p
+  if (p.phase === 'meta') state.sdk.busy = p.path || state.sdk.busy
+  const box = $('#sdkProg')
+  if (box) {
+    if (p.phase === 'meta') sdkProgShow('读取仓库信息…', 2)
+    else if (p.phase === 'download')
+      sdkProgShow(
+        `${p.path}${p.version ? ' v' + p.version : ''} · ${scFmtBytes(p.got)} / ${scFmtBytes(p.total)} · ${p.pct || 0}%`,
+        p.pct || 0
+      )
+    else if (p.phase === 'unpack') sdkProgShow(`${p.path} 解压中…`, 96)
+    else if (p.phase === 'place') sdkProgShow(`${p.path} 写入 SDK 目录…`, 98)
+    else if (p.phase === 'done') sdkProgShow(`${p.path} v${p.version} 已装好`, 100)
+    else if (p.phase === 'error') {
+      box.classList.add('err')
+      const txt = box.querySelector('.sc-ptext')
+      if (txt) txt.textContent = '失败：' + (p.error || '未知错误')
+    } else if (p.phase === 'cancel') {
+      const txt = box.querySelector('.sc-ptext')
+      if (txt) txt.textContent = '已取消'
+    }
+  }
+  if (p.phase === 'done' || p.phase === 'error' || p.phase === 'cancel') {
+    state.sdk.busy = ''
+    if ($('#sdkList')) sdkRender()
+    // 成功那一行过几秒自己收起来，别一直占着一条满格蓝条
+    if (p.phase === 'done') {
+      clearTimeout(sdkProgTimer)
+      sdkProgTimer = setTimeout(() => {
+        if (!state.sdk.busy) $('#sdkProg')?.classList.add('hidden')
+      }, 3500)
+    }
+  }
+}
+
+// ------------------------------------------------------------ 添加模拟器（自己写 AVD，不依赖 Android Studio）
+// 设备定义来自随包 resources/device-profiles.json，系统镜像扫本机 SDK 的 system-images。
+
+const AVD_FORMS = [
+  { id: 'phone', label: '手机' },
+  { id: 'tablet', label: '平板' },
+  { id: 'tv', label: '电视' }
+]
+
+// 高级参数：键、标签统一放一处，创建时按 id 取
+const AVD_ADV = [
+  { id: 'aavdCores', k: 'hw.cpu.ncore', label: 'CPU 核数', kind: 'num', def: '4', ph: '1–16' },
+  { id: 'aavdHeap', k: 'vm.heapSize', label: '应用堆 MB', kind: 'num', def: '256', ph: '16–2048' },
+  {
+    id: 'aavdGpu',
+    k: 'hw.gpu.mode',
+    label: 'GPU 模式',
+    kind: 'sel',
+    def: 'auto',
+    opts: ['auto', 'host', 'swiftshader_indirect', 'angle_indirect', 'off']
+  },
+  {
+    id: 'aavdOrient',
+    k: 'hw.initialOrientation',
+    label: '初始方向',
+    kind: 'sel',
+    def: 'auto',
+    opts: ['auto', 'portrait', 'landscape']
+  },
+  { id: 'aavdCamBack', k: 'hw.camera.back', label: '后摄像头', kind: 'sel', def: 'emulated', opts: ['emulated', 'none', 'webcam0'] },
+  { id: 'aavdCamFront', k: 'hw.camera.front', label: '前摄像头', kind: 'sel', def: 'emulated', opts: ['emulated', 'none', 'webcam0'] },
+  {
+    id: 'aavdNetSpeed',
+    k: 'runtime.network.speed',
+    label: '网络速度',
+    kind: 'sel',
+    def: 'full',
+    opts: ['full', 'gsm', 'gprs', 'edge', 'umts', 'hsdpa', 'lte']
+  },
+  { id: 'aavdNetDelay', k: 'runtime.network.latency', label: '网络延迟', kind: 'sel', def: 'none', opts: ['none', 'gprs', 'edge', 'umts'] },
+  { id: 'aavdSd', k: 'sdcard.size', label: 'SD 卡 MB', kind: 'num', def: '512', ph: '0 = 不要' },
+  { id: 'aavdKeyboard', k: 'hw.keyboard', label: '硬件键盘', kind: 'sel', def: 'yes', opts: ['yes', 'no'] },
+  { id: 'aavdFrame', k: 'showDeviceFrame', label: '设备外框', kind: 'sel', def: 'no', opts: ['no', 'yes'] },
+  { id: 'aavdAudio', k: 'hw.audioInput', label: '麦克风', kind: 'sel', def: 'yes', opts: ['yes', 'no'] },
+  { id: 'aavdGps', k: 'hw.gps', label: 'GPS', kind: 'sel', def: 'yes', opts: ['yes', 'no'] },
+  { id: 'aavdBattery', k: 'hw.battery', label: '电池模拟', kind: 'sel', def: 'yes', opts: ['yes', 'no'] },
+  { id: 'aavdSensors', k: 'hw.sensors.*', label: '传感器', kind: 'sel', def: 'yes', opts: ['yes', 'no'] }
+]
+
+function avdState() {
+  if (!state.addAvd) {
+    state.addAvd = { form: 'phone', q: '', sel: '', rows: [], images: [], adv: {}, advOpen: false, extra: '' }
+  }
+  const a = state.addAvd
+  if (!a.adv) a.adv = {}
+  return a
+}
+
+async function openAddAvdDrawer() {
+  const a = avdState()
+  const advRow = (f) => {
+    const cur = a.adv[f.id] !== undefined ? a.adv[f.id] : f.def
+    const ctrl =
+      f.kind === 'sel'
+        ? `<select id="${f.id}" class="input sm-input">${f.opts
+            .map((o) => `<option value="${o}"${o === cur ? ' selected' : ''}>${o}</option>`)
+            .join('')}</select>`
+        : `<input id="${f.id}" class="input sm-input" value="${esc(cur)}" placeholder="${esc(f.ph || '')}" />`
+    return `<label class="aavd-grid-i" title="${esc(f.k)}"><span>${esc(f.label)}</span>${ctrl}</label>`
+  }
+  const body = `
+    <div class="aavd">
+      <div class="aavd-side">
+        <div class="aavd-side-t">设备类型</div>
+        <div id="aavdForms" class="aavd-forms"></div>
+      </div>
+      <div class="aavd-main">
+        <input id="aavdSearch" class="input sm-input" placeholder="按名称搜索设备" value="${esc(a.q)}" />
+        <div id="aavdList" class="aavd-list"><div class="drawer-loading">读取设备定义…</div></div>
+      </div>
+    </div>
+    <div class="aavd-opts">
+      <label class="aavd-opt wide"><span>名称</span><input id="aavdName" class="input sm-input mono" placeholder="先选一台设备" /></label>
+      <label class="aavd-opt wide"><span>系统镜像</span><select id="aavdImage" class="input sm-input"></select></label>
+      <div class="aavd-hint wide">镜像由所选 SDK 提供：只列这个 SDK 的 <span class="mono">system-images</span> 里已装好的 x86 / x86_64 版本（ARM 镜像在 x86 主机上跑不起来）。要装新镜像，去「SDK 组件」或用 Android Studio</div>
+      <label class="aavd-opt narrow"><span>内存 MB</span><input id="aavdRam" class="input sm-input" value="${esc(a.ram || '4096')}" placeholder="4096" /></label>
+      <label class="aavd-opt narrow"><span>存储 GB</span><input id="aavdStorage" class="input sm-input" value="${esc(a.storageGb || '8')}" placeholder="8" /></label>
+    </div>
+    <details class="aavd-adv" id="aavdAdv"${a.advOpen ? ' open' : ''}>
+      <summary><span>高级参数</span><span class="aavd-adv-sub">GPU · CPU · 摄像头 · 网络 · SD 卡 · 传感器 …</span></summary>
+      <div class="aavd-grid">${AVD_ADV.map(advRow).join('')}</div>
+      <label class="aavd-extra">
+        <span>额外键值：一行一个 <span class="mono">key=value</span>，直接写进 config.ini；同名覆盖上面的设置，<span class="mono">image.sysdir.1</span>、<span class="mono">abi.type</span> 等关键键不允许改</span>
+        <textarea id="aavdExtra" class="input" rows="3" placeholder="hw.camera.back=emulated&#10;hw.audioInput=yes">${esc(a.extra || '')}</textarea>
+      </label>
+    </details>`
+  openUtil(
+    '添加模拟器',
+    '选一台设备 + 本机已装的系统镜像，直接生成 AVD（自己的实现，不调 Android Studio / avdmanager）',
+    body,
+    '<button class="btn primary" id="aavdCreate">创建</button><button class="btn ghost" id="utilFootClose">关闭</button>'
+  )
+  $('#utilDrawer').classList.add('drawer-wide')
+  $('#utilFootClose').addEventListener('click', closeUtil)
+  $('#aavdSearch').addEventListener('input', (e) => {
+    a.q = e.target.value
+    aavdRenderList()
+  })
+  $('#aavdForms').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-form]')
+    if (!b) return
+    a.form = b.dataset.form
+    a.sel = ''
+    aavdRenderForms()
+    aavdRenderList()
+  })
+  $('#aavdList').addEventListener('click', (e) => {
+    const row = e.target.closest('.aavd-row')
+    if (!row) return
+    a.sel = row.dataset.id
+    aavdRenderList()
+    aavdFillDefaults()
+  })
+  $('#aavdCreate').addEventListener('click', aavdCreate)
+  // 关掉再打开要留着上次填的值，别每次重置
+  const keep = () => {
+    a.ram = $('#aavdRam').value
+    a.storageGb = $('#aavdStorage').value
+    a.extra = $('#aavdExtra') ? $('#aavdExtra').value : ''
+    AVD_ADV.forEach((f) => {
+      const el = document.getElementById(f.id)
+      if (el) a.adv[f.id] = el.value
+    })
+  }
+  $('#aavdAdv').addEventListener('toggle', () => {
+    a.advOpen = $('#aavdAdv').open
+  })
+  $('#utilDrawer').addEventListener('input', keep)
+  $('#utilDrawer').addEventListener('change', keep)
+  await aavdLoad()
+  // 上次选过设备就补回默认名，别让名称框空着
+  if (a.sel && $('#aavdName') && !$('#aavdName').value) aavdFillDefaults()
+}
+
+async function aavdLoad() {
+  const a = avdState()
+  const [devs, imgs] = await Promise.all([api.emu.devices(), api.emu.images()])
+  a.rows = devs.ok ? devs.data || [] : []
+  a.images = imgs.ok ? imgs.data || [] : []
+  aavdRenderForms()
+  aavdRenderImages()
+  aavdRenderList()
+  if (!a.rows.length && $('#aavdList')) {
+    $('#aavdList').innerHTML = '<div class="empty-mini">读不到设备定义（随包的 device-profiles.json 缺失）</div>'
+  }
+}
+
+function aavdRenderForms() {
+  const a = avdState()
+  const box = $('#aavdForms')
+  if (!box) return
+  box.innerHTML = AVD_FORMS.map((f) => {
+    const n = a.rows.filter((d) => d.form === f.id).length
+    return `<button class="aavd-form ${a.form === f.id ? 'active' : ''}" data-form="${f.id}">
+      <span class="radio"></span>${esc(f.label)}<span class="aavd-form-n">${n}</span></button>`
+  }).join('')
+}
+
+function aavdRenderImages() {
+  const a = avdState()
+  const sel = $('#aavdImage')
+  if (!sel) return
+  if (!a.images.length) {
+    sel.innerHTML = '<option value="">（本机没有系统镜像）</option>'
+    sel.disabled = true
+    const btn = $('#aavdCreate')
+    if (btn) btn.disabled = true
+    return
+  }
+  sel.disabled = false
+  sel.innerHTML = a.images
+    .map((i) => `<option value="${esc(i.pkg)}">${esc(i.display)}</option>`)
+    .join('')
+}
+
+function aavdVisible() {
+  const a = avdState()
+  const q = a.q.trim().toLowerCase()
+  let rows = a.rows.filter((d) => d.form === a.form)
+  if (q) rows = rows.filter((d) => (d.name + ' ' + d.id).toLowerCase().includes(q))
+  // 新机型排前面：按 API 降序，其次名字
+  rows.sort((x, y) => {
+    const nx = parseFloat(x.api) || 0
+    const ny = parseFloat(y.api) || 0
+    if (nx !== ny) return ny - nx
+    return x.name.localeCompare(y.name, 'zh-CN')
+  })
+  return rows
+}
+
+function aavdRenderList() {
+  const a = avdState()
+  const box = $('#aavdList')
+  if (!box) return
+  const rows = aavdVisible()
+  if (!rows.length) {
+    box.innerHTML = '<div class="empty-mini">这个类型下没有设备</div>'
+    return
+  }
+  const head = `<div class="aavd-head">
+      <span class="aavd-name">名称</span><span class="aavd-c">Play</span><span class="aavd-c">API</span>
+      <span class="aavd-c">宽</span><span class="aavd-c">高</span><span class="aavd-c">DPI</span></div>`
+  const body = rows
+    .map(
+      (d) => `<div class="aavd-row ${a.sel === d.id ? 'sel' : ''}" data-id="${esc(d.id)}" title="${esc(
+        d.oem + ' · ' + (d.cpu || '') + (d.abi ? ' · ' + d.abi : '')
+      )}">
+        <span class="aavd-name">${esc(d.name)}</span>
+        <span class="aavd-c">${d.play ? '<span class="aavd-play" title="推荐配 Google Play 镜像">▶</span>' : ''}</span>
+        <span class="aavd-c">${esc(d.api || '')}${d.api ? '+' : ''}</span>
+        <span class="aavd-c">${d.w || ''}</span>
+        <span class="aavd-c">${d.h || ''}</span>
+        <span class="aavd-c">${d.dpi ? d.dpi + ' dpi' : ''}</span>
+      </div>`
+    )
+    .join('')
+  box.innerHTML = head + body
+}
+
+/** 选完设备给个能直接用的默认名：Pixel_10_API_36 */
+function aavdFillDefaults() {
+  const a = avdState()
+  const dev = a.rows.find((d) => d.id === a.sel)
+  const nameEl = $('#aavdName')
+  if (!dev || !nameEl) return
+  const img = a.images.find((i) => i.pkg === ($('#aavdImage') ? $('#aavdImage').value : '')) || a.images[0]
+  const apiNum = String((img && img.api) || dev.api || '').replace(/[^\d.]/g, '').split('.')[0]
+  const base = dev.name.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  nameEl.value = (base || 'AVD') + (apiNum ? '_API_' + apiNum : '')
+  const ramEl = $('#aavdRam')
+  if (ramEl && !ramEl.value) ramEl.value = '4096'
+}
+
+async function aavdCreate() {
+  const a = avdState()
+  if (!a.sel) return toast('先选一台设备', 'error')
+  if (!a.images.length) return toast('本机没有 x86/x86_64 系统镜像，先用 Android Studio 的 SDK Manager 装一个', 'error')
+  const dev = a.rows.find((d) => d.id === a.sel)
+  const name = ($('#aavdName').value || '').trim()
+  if (!name) return toast('给模拟器起个名字', 'error')
+  const btn = $('#aavdCreate')
+  setBusy(btn, true, '创建中')
+  const adv = {}
+  AVD_ADV.forEach((f) => {
+    const el = document.getElementById(f.id)
+    if (el) adv[f.id] = el.value
+  })
+  const r = await api.emu.create({
+    name,
+    display: dev ? dev.name : name,
+    deviceId: a.sel,
+    imagePath: $('#aavdImage').value,
+    ram: $('#aavdRam').value,
+    storageGb: $('#aavdStorage').value,
+    cores: adv.aavdCores,
+    heap: adv.aavdHeap,
+    gpu: adv.aavdGpu,
+    orientation: adv.aavdOrient,
+    cameraBack: adv.aavdCamBack,
+    cameraFront: adv.aavdCamFront,
+    netSpeed: adv.aavdNetSpeed,
+    netDelay: adv.aavdNetDelay,
+    sdcardMb: adv.aavdSd,
+    keyboard: adv.aavdKeyboard,
+    deviceFrame: adv.aavdFrame,
+    audioInput: adv.aavdAudio,
+    gps: adv.aavdGps,
+    battery: adv.aavdBattery,
+    sensors: adv.aavdSensors,
+    extra: ($('#aavdExtra') && $('#aavdExtra').value) || ''
+  })
+  setBusy(btn, false, '创建')
+  if (!r.ok) return toast('创建失败：' + r.error, 'error')
+  closeUtil()
+  // 建完把额外参数和高级项清回默认，免得下一个 AVD 带着上一个的怪配置
+  a.adv = {}
+  a.advOpen = false
+  a.extra = ''
+  a.ram = ''
+  a.storageGb = ''
+  const ign = (r.data.ignoredExtra || []).length
+  toast(
+    ign ? '已创建 ' + r.data.name + '，' + ign + ' 行额外参数没写进去：' + r.data.ignoredExtra.join('、') : '已创建模拟器 ' + r.data.name,
+    ign ? 'error' : 'success'
+  )
+  await emuLoad()
 }
 
 // ---- 标签条自适应：位置不够就把文字换成图标，永远保持单行
@@ -6181,6 +6744,8 @@ function bindUI() {
 
   // 主进程通知
   api.misc.onNotify((n) => toast(n.text, n.type === 'error' ? 'error' : 'success'))
+  // SDK 组件的下载进度
+  api.sdk.onProgress(sdkOnProgress)
   // 新版安装包下载进度（设置抽屉关着也照收，重开时按 state.update 还原）
   api.app.onUpdateProgress((p) => {
     const u = state.update
