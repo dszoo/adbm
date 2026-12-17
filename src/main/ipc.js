@@ -8,6 +8,7 @@ const store = require('./store')
 const appmeta = require('./appmeta')
 const transfer = require('./transfer')
 const emulator = require('./emulator')
+const emuResidue = require('./emuResidue')
 const sdk = require('./sdk')
 const scrcpy = require('./scrcpy')
 const scrcpyWin = require('./scrcpyWin')
@@ -112,7 +113,7 @@ function register(win) {
     return { canceled: false, path: p, version: v }
   })
 
-  // 回到自动：清掉手动指定的那条，按 随包 → ADB_PATH → PATH → SDK 重新解析
+  // 回到默认：清掉手动指定的那条，按 ADB_PATH → PATH → SDK → 随包兜底 重新解析
   handle('adb:resetPath', async () => {
     store.setAdbPath('')
     adb.init('')
@@ -201,6 +202,11 @@ function register(win) {
 
   handle('apps:meta', async (_e, serial) => adb.appsMeta(serial))
 
+  // APK 安装的实时进度推给界面（右下角进度条）；主进程只负责转发，不在这里做 UI
+  const apkProgress = (p) => {
+    if (win && !win.isDestroyed()) win.webContents.send('app:apkInstallProgress', p)
+  }
+
   handle('apps:pickAndInstall', async (_e, serial) => {
     const res = await dialog.showOpenDialog(win, {
       title: '选择要安装的应用包',
@@ -208,11 +214,13 @@ function register(win) {
       filters: [{ name: 'Android 应用包', extensions: ['apk', 'apks', 'xapk'] }]
     })
     if (res.canceled || !res.filePaths.length) return { canceled: true }
-    const results = await adb.installApk(serial, res.filePaths)
+    const results = await adb.installApk(serial, res.filePaths, { onProgress: apkProgress })
     return { canceled: false, results }
   })
 
-  handle('apps:install', async (_e, serial, files, opts) => adb.installApk(serial, files, opts || {}))
+  handle('apps:install', async (_e, serial, files, opts) =>
+    adb.installApk(serial, files, { ...(opts || {}), onProgress: apkProgress })
+  )
 
   handle('apps:detail', async (_e, serial, pkg) => adb.appDetail(serial, pkg))
 
@@ -466,6 +474,45 @@ function register(win) {
     const dir = shotDir()
     await shell.openPath(dir)
     return dir
+  })
+
+  // 列出截图目录里的图片，按文件创建时间倒序（新的在前）。
+  // 用 birthtime（Windows 上是真正的创建时间），取不到时退回 ctime / mtime。
+  handle('screen:listShots', async () => {
+    const dir = shotDir()
+    const out = []
+    let names = []
+    try {
+      names = fs.readdirSync(dir)
+    } catch (e) {
+      throw e // handle() 统一转成 {ok:false}
+    }
+    for (const name of names) {
+      if (!/\.(png|jpe?g|webp|bmp)$/i.test(name)) continue
+      const p = path.join(dir, name)
+      try {
+        const st = fs.statSync(p)
+        if (!st.isFile()) continue
+        const created = st.birthtimeMs && st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs || st.mtimeMs
+        out.push({ name, path: p, size: st.size, mtime: st.mtimeMs, created })
+      } catch {
+        /* 文件可能刚被删，跳过 */
+      }
+    }
+    out.sort((a, b) => b.created - a.created || a.name.localeCompare(b.name))
+    return { dir, files: out } // handle() 会包一层 ok()
+  })
+
+  // 删除一张截图：只允许删截图目录里的图片文件，挡住 ../ 越界和其它类型文件
+  handle('screen:deleteShot', async (_e, file) => {
+    const dir = path.resolve(shotDir())
+    const p = path.resolve(String(file || ''))
+    const ext = path.extname(p).toLowerCase()
+    if (path.dirname(p) !== dir || !['.png', '.jpg', '.jpeg', '.webp', '.bmp'].includes(ext)) {
+      throw new Error('只能删除截图目录里的图片文件')
+    }
+    await fs.promises.unlink(p)
+    return p
   })
 
   // ---------------------------------------------------------- Logcat
@@ -731,6 +778,15 @@ function register(win) {
     await shell.openPath(i.sdkPath)
     return i.sdkPath
   })
+
+  // 顽固模拟器残留：只对「序列号像模拟器 + 状态不健康」的设备生效，正常设备一律拒绝
+  handle('emu:residue:probe', async (_e, serial) => emuResidue.probe(serial))
+  handle('emu:residue:close', async (_e, serial) => emuResidue.close(serial))
+  handle('emu:residue:disconnect', async (_e, serial) => emuResidue.disconnect(serial))
+  handle('emu:residue:forceKill', async (_e, serial) => emuResidue.forceKill(serial))
+  // 重复 mDNS 连接：只断开带编号的那条，保留同名主连接
+  handle('emu:residue:dupProbe', async (_e, serial) => emuResidue.probeDuplicate(serial))
+  handle('emu:residue:dupDisconnect', async (_e, serial) => emuResidue.disconnectDuplicate(serial))
 
   // 新建模拟器：设备定义来自随包 JSON，系统镜像扫本机 SDK
   handle('emu:devices', async () => emulator.devices())

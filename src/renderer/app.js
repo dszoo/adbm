@@ -115,6 +115,56 @@ function toast(text, type = '') {
   }, type === 'error' ? 5200 : 3200)
 }
 
+// 右下角 APK 安装进度：跟 toast 共用容器，但安装期间常驻、原地更新
+let apkProgTimer = null
+function showApkProgress(p) {
+  if (!p) return
+  const box = $('#toasts')
+  if (!box) return
+  let el = $('#apkProgress')
+  if (!el) {
+    el = document.createElement('div')
+    el.id = 'apkProgress'
+    el.className = 'toast apk-progress'
+    el.innerHTML =
+      '<div class="apk-prog-top"><span class="apk-prog-title"></span><span class="apk-prog-pct"></span></div>' +
+      '<div class="apk-prog-file"></div>' +
+      '<div class="apk-prog-bar"><i></i></div>' +
+      '<div class="apk-prog-meta"></div>'
+    box.appendChild(el)
+  }
+  clearTimeout(apkProgTimer)
+  el.style.opacity = ''
+  el.style.transform = ''
+  el.className = 'toast apk-progress' + (p.final ? (p.ok === false ? ' error' : ' success') : '')
+  const idx = Number(p.index || 1)
+  const total = Number(p.total || 1)
+  const pct = p.indeterminate ? 0 : Math.max(0, Math.min(100, Math.round(p.percent || 0)))
+  el.querySelector('.apk-prog-title').textContent = `安装 APK${total > 1 ? ` (${idx}/${total})` : ''}`
+  el.querySelector('.apk-prog-pct').textContent = p.indeterminate ? '…' : pct + '%'
+  el.querySelector('.apk-prog-file').textContent = p.file || ''
+  el.querySelector('.apk-prog-bar > i').style.width = (p.indeterminate ? 12 : pct) + '%'
+  if (p.indeterminate) el.querySelector('.apk-prog-bar').classList.add('busy')
+  else el.querySelector('.apk-prog-bar').classList.remove('busy')
+  const failed = !!p.final && p.ok === false
+  const phase = failed ? '失败' : { prepare: '准备中', push: '推送 APK', install: '安装中', error: '失败', done: '完成' }[p.phase] || p.phase || ''
+  let meta = phase
+  if (p.phase === 'push') {
+    meta += ` · ${fmtSize(p.transferred || 0)} / ${fmtSize(p.totalBytes || 0)}`
+    if (p.speed) meta += ` · ${fmtRate(p.speed)}`
+  }
+  if (p.message) meta += (meta ? ' · ' : '') + String(p.message).replace(/\s+/g, ' ').slice(0, 90)
+  el.querySelector('.apk-prog-meta').textContent = meta
+  if (p.final) {
+    apkProgTimer = setTimeout(() => {
+      el.style.transition = 'opacity .25s, transform .25s'
+      el.style.opacity = '0'
+      el.style.transform = 'translateY(6px)'
+      setTimeout(() => el.remove(), 260)
+    }, 2800)
+  }
+}
+
 function toFileUrl(p) {
   const n = String(p).replace(/\\/g, '/')
   const enc = n
@@ -334,7 +384,6 @@ function bindDeviceCardMenu() {
     e.preventDefault()
     e.stopPropagation()
     const cur = currentDevice()
-    const online = cur && cur.state === 'device'
     const ghosts = ghostDevices()
     const listed = listedDevices()
     const items = [
@@ -371,21 +420,6 @@ function bindDeviceCardMenu() {
         disabled: !cur,
         onClick: () => copyText(cur.serial, '已复制：' + cur.serial)
       },
-      {
-        label: cur && cur.wireless ? '转无线调试（已是无线）' : '转无线调试（USB → 5555）',
-        disabled: !online || (cur && cur.wireless),
-        onClick: async () => {
-          const d = requireOnline()
-          if (!d) return
-          if (d.wireless) return toast('这台已经是无线连接了')
-          const r = await api.wireless.enableTcpip(d.serial, 5555)
-          if (!r.ok) return toast('失败：' + r.error, 'error')
-          if (!r.data.ip) return toast('已切到 5555 端口，但没读到手机 IP（确认手机连了 Wi-Fi）', 'error')
-          $('#wHost').value = r.data.ip
-          $('#wPort').value = '5555'
-          toast('请用 ' + r.data.target + ' 连接', 'success')
-        }
-      },
       { sep: true },
       {
         label: $('#wifiCard') && $('#wifiCard').classList.contains('collapsed') ? '展开无线调试面板' : '折叠无线调试面板',
@@ -405,6 +439,134 @@ function listedDevices() {
 
 function ghostDevices() {
   return state.devices.filter((d) => d.state === 'offline')
+}
+
+// ------------------------------------------------------------ 残留模拟器清理（设备行右键）
+// 与后端 emuResidue.classify 完全一致：序列号像模拟器/存根 + 状态不是正常连接。
+// 只有二者同时成立才算「顽固残留」，正常连接的设备不会进入这条菜单。
+function residualInfo(d) {
+  if (!d) return { residual: false, kind: '' }
+  const s = String(d.serial || '')
+  const st = String(d.state || '')
+  let kind = ''
+  if (/^emulator-\d+$/.test(s)) kind = 'avd'
+  else if (/adb[-_]?tls[-_]?connect/i.test(s)) kind = 'mdns'
+  else if (/^(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d+$/i.test(s)) kind = 'local'
+  return { residual: !!kind && st !== 'device', kind, state: st, serial: s }
+}
+
+// 重复 mDNS 连接：adb 给同名 mDNS 服务撞名时加 " (2)." 编号，带编号的那条就是重复条目。
+// 只有在「还有一条同名主连接在线」时才允许断开，避免把设备彻底断掉；与后端判定一致。
+function duplicateMdnsInfo(d, devices) {
+  if (!d) return { duplicate: false }
+  const s = String(d.serial || '')
+  if (!/adb[-_]?tls[-_]?connect/i.test(s)) return { duplicate: false }
+  if (!/\s\(\d+\)(?=\.)/.test(s)) return { duplicate: false }
+  const base = s.replace(/\s\(\d+\)(?=\.)/, '')
+  const list = devices || state.devices || []
+  const sibling = list.find(
+    (x) =>
+      x &&
+      x.serial !== s &&
+      /adb[-_]?tls[-_]?connect/i.test(String(x.serial || '')) &&
+      String(x.serial).replace(/\s\(\d+\)(?=\.)/, '') === base &&
+      x.state === 'device'
+  )
+  return sibling ? { duplicate: true, serial: s, base, sibling: sibling.serial } : { duplicate: false }
+}
+
+/** 只断开带编号的重复连接，保留同名主连接；高影响操作，先确认再执行 */
+async function disconnectDuplicate(serial) {
+  const d = deviceBySerial(serial)
+  if (!duplicateMdnsInfo(d).duplicate) return toast('这不是重复连接，已取消', 'error')
+
+  const p = await api.emu.residue.dupProbe(serial)
+  if (!p.ok) return toast('读取重复连接信息失败：' + p.error, 'error')
+  const info = p.data
+  if (!info || !info.duplicate) return toast('这条已不是重复连接，已取消', 'error')
+
+  const msg =
+    `断开这条重复的无线连接？\n\n` +
+    `序列号：${info.serial}\n\n` +
+    `同名主连接会保留：${info.sibling}\n\n` +
+    `只移除 adb 里这条重复的连接记录，不结束任何进程，也不动另一条连接。取消则不做任何改动。`
+  if (!confirm(msg)) return
+
+  toast('正在断开重复连接…')
+  const r = await api.emu.residue.dupDisconnect(serial)
+  if (!r.ok) return toast('断开失败：' + r.error, 'error')
+  await refreshDevices(false)
+  toast('已断开重复连接，设备列表已刷新' + (r.data.out ? `\n${r.data.out}` : ''), 'success')
+}
+
+// mode: close（优雅关闭） / disconnect（断开 adb） / forceKill（强制结束进程）
+// 三个动作都是高影响操作，一律先弹确认框；取消则什么都不做。
+async function cleanupResidue(mode, serial) {
+  const res = residualInfo(deviceBySerial(serial))
+  if (!res.residual) return toast('这台不是残留模拟器，已取消', 'error')
+
+  // 先读一次详情，确认弹窗里能说清楚要动的是谁、会杀哪些进程
+  const p = await api.emu.residue.probe(serial)
+  if (!p.ok) return toast('读取残留信息失败：' + p.error, 'error')
+  const info = p.data
+  // 后端会重新判定，这里也挡一道：设备若已恢复正常就不往下走
+  if (!info || !info.kind) return toast('设备已恢复或不在列表中，已取消', 'error')
+
+  const label = info.model || info.serial
+  let msg
+  if (mode === 'close') {
+    msg =
+      info.kind === 'avd'
+        ? `关闭残留模拟器「${label}」？\n\n序列号：${info.serial}\n状态：${info.state}\n\n会向模拟器发送正常关闭指令；如果它没响应，可以再用「强制结束」。`
+        : `断开残留连接「${label}」？\n\n序列号：${info.serial}\n状态：${info.state}\n\n这类存根没有可关闭的模拟器窗口，会直接移除 adb 连接。`
+  } else if (mode === 'disconnect') {
+    msg = `断开「${label}」的 adb 连接？\n\n目标：${info.target}\n\n只移除这条连接记录，不会结束本机模拟器进程。`
+  } else {
+    const procs = info.processes || []
+    msg = `强制结束残留模拟器进程？\n\n序列号：${info.serial}\n状态：${info.state}\n匹配进程：${
+      procs.length ? `${procs.length} 个（${procs.map((x) => `PID ${x.pid} ${x.name}`).join('；')}）` : '未找到可安全结束的本机进程'
+    }\n\n会直接结束这些进程，模拟器内未保存的数据可能丢失。`
+  }
+  if (!confirm(msg)) return
+
+  toast('正在清理…')
+  const fn =
+    mode === 'close' ? api.emu.residue.close : mode === 'disconnect' ? api.emu.residue.disconnect : api.emu.residue.forceKill
+  const r = await fn(serial)
+  if (!r.ok) return toast('清理失败：' + r.error, 'error')
+  // 执行后立刻刷新设备状态（不弹「已刷新」的第二条提示，避免盖掉结果）
+  await refreshDevices(false)
+  toast(
+    mode === 'forceKill'
+      ? `已强制结束 ${(r.data.killed || []).length} 个进程，设备状态已刷新`
+      : mode === 'close'
+        ? '已关闭残留模拟器，设备状态已刷新'
+        : '已断开连接，设备状态已刷新',
+    'success'
+  )
+}
+
+/** 设备列表行右键：复制等常用项 + （仅残留模拟器）三档清理 */
+function deviceRowMenu(e, serial) {
+  const d = deviceBySerial(serial)
+  if (!d) return
+  const res = residualInfo(d)
+  const items = [
+    { label: '查看详情', onClick: () => selectDevice(serial) },
+    { label: '复制序列号', onClick: () => copyText(serial, '已复制序列号') }
+  ]
+  if (d.addr) items.push({ label: '复制地址', onClick: () => copyText(d.addr, '已复制地址') })
+  if (duplicateMdnsInfo(d).duplicate) {
+    items.push({ sep: true })
+    items.push({ label: '断开这条重复连接', danger: true, onClick: () => disconnectDuplicate(serial) })
+  }
+  if (res.residual) {
+    items.push({ sep: true })
+    items.push({ label: '关闭残留模拟器', onClick: () => cleanupResidue('close', serial) })
+    items.push({ label: '断开 adb 连接', onClick: () => cleanupResidue('disconnect', serial) })
+    items.push({ label: '强制结束模拟器进程', danger: true, onClick: () => cleanupResidue('forceKill', serial) })
+  }
+  showMenu(e, items)
 }
 
 function renderDevices() {
@@ -444,12 +606,18 @@ function renderDevices() {
       const lat = state.latency[d.serial]
       const latHtml =
         d.state === 'device' && lat && lat.ok ? `<span class="lat ${latClass(lat.ms)}">${lat.ms}ms</span>` : ''
+      const residue = residualInfo(d).residual
+      const dup = duplicateMdnsInfo(d).duplicate
+      const badge =
+        (residue ? '<span class="dbadge-residue" title="顽固残留：右键可关闭/断开/强制结束">残留</span>' : '') +
+        (dup ? '<span class="dbadge-dup" title="重复连接：右键可单独断开，保留主连接">重复</span>' : '')
       return `<div class="dev-item ${d.serial === state.current ? 'active' : ''}" data-serial="${esc(d.serial)}">
         <div class="davatar" style="background:${colorFor(d.serial)}22;color:${colorFor(d.serial)}">${esc(letterOf(name))}</div>
         <div style="min-width:0;flex:1">
           <div class="dname">${esc(name)}${latHtml}</div>
           <div class="dserial">${esc(d.addr || d.serial)}</div>
         </div>
+        ${badge}
         <span class="dkind">${d.wireless ? '无线' : 'USB'}</span>
         <span class="dstate st-${esc(d.state)}">${esc(st)}</span>
       </div>`
@@ -459,6 +627,13 @@ function renderDevices() {
   $$('#deviceList .dev-item').forEach((el) => {
     const serial = el.dataset.serial
     el.addEventListener('click', () => selectDevice(serial))
+
+    // 设备行右键：复制等常用项 + （仅残留模拟器）关闭/断开/强制结束
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      deviceRowMenu(e, serial)
+    })
 
     // 拖文件到这个设备上：APK 安装，其它上传到它的 Download 目录
     el.addEventListener('dragover', (e) => {
@@ -696,7 +871,6 @@ function openSettings() {
         </div>
         <div class="set-acts">
           <button class="btn ghost tiny" id="setAdbPick">选择…</button>
-          <button class="btn ghost tiny" id="setAdbReset">自动</button>
           <button class="btn ghost tiny" id="setAdbRestart">重启服务</button>
         </div>
       </div>
@@ -733,10 +907,10 @@ function openSettings() {
   openUtil('设置', '只影响本机，随时可改', body, '<button class="btn ghost" id="utilFootClose">关闭</button>')
   $('#setCfgPath').textContent = state.configFile || '—'
 
-  // adb：显示来源与路径，选择 / 复位 / 重启都在这里（侧栏那两个按钮已经移除）
+  // adb：显示来源与路径；默认优先系统 adb、没有才用内置，手动「选择…」仍可显式覆盖
   const adbText = () => {
     const v = state.adbVersion || {}
-    if (!v.path) return '未找到 adb，点「选择…」指定一个 adb.exe'
+    if (!v.path) return '未找到 adb（系统 PATH / SDK / 内置都没有），点「选择…」指定一个 adb.exe'
     return `${v.clientVersion || ''}${v.sourceText ? ' · ' + v.sourceText : ''} · ${v.path}`
   }
   $('#setAdbPath').textContent = adbText()
@@ -747,13 +921,6 @@ function openSettings() {
     renderAdb(r.data.version)
     $('#setAdbPath').textContent = adbText()
     toast('adb 已切换：' + r.data.path, 'success')
-  })
-  $('#setAdbReset').addEventListener('click', async () => {
-    const r = await api.adb.resetPath()
-    if (!r.ok) return toast('复位失败：' + r.error, 'error')
-    renderAdb(r.data.version)
-    $('#setAdbPath').textContent = adbText()
-    toast('已改回自动查找 adb')
   })
   $('#setAdbRestart').addEventListener('click', async () => {
     const btn = $('#setAdbRestart')
@@ -1019,7 +1186,7 @@ function renderDiagFoot() {
   $('#diagRerun').addEventListener('click', openDiag)
   if (manual) {
     $('#diagAdbAuto').addEventListener('click', async () => {
-      toast('正在按「随包 → 环境变量 → PATH → SDK」重新选择 adb…')
+      toast('正在按「环境变量 → 系统 PATH → SDK → 内置兜底」重新选择 adb…')
       const r = await api.adb.resetPath()
       if (r && r.ok) {
         renderAdb(r.data.version)
@@ -1181,7 +1348,9 @@ function openHelp() {
     ['Ctrl + D', '一键诊断'],
     ['Ctrl + ,', '设置'],
     ['Esc', '关闭抽屉 / 右键菜单'],
-    ['右键设备行', '别名、分组、复制地址、连接历史'],
+    ['右键设备行', '查看详情、复制地址；残留模拟器可关闭/断开/强制结束'],
+    ['右键残留模拟器', '关闭残留 · 断开 adb · 强制结束进程（均需确认）'],
+    ['右键重复的连接', '断开带 (2) 编号的重复 mDNS 连接（保留主连接，需确认）'],
     ['右键文件行', '打开、下载、重命名、复制路径、删除'],
     ['拖 APK 到设备', '直接安装（可多选）'],
     ['拖本机文件到文件页', '上传到当前手机目录']
@@ -2080,12 +2249,11 @@ async function installTo(serial, paths) {
   const apks = paths.filter(isApkPath)
   if (!apks.length) return toast('只支持 .apk / .apks / .xapk 文件', 'error')
 
-  const name = d.model || serial
   const results = []
   for (let i = 0; i < apks.length; i++) {
     const p = apks[i]
-    toast(`(${i + 1}/${apks.length}) 正在安装 ${baseName(p)} → ${name}`)
-    const r = await api.apps.install(serial, [p])
+    // 进度走右下角常驻卡片；把整体序号传下去，卡片才能显示 (i/n)
+    const r = await api.apps.install(serial, [p], { index: i + 1, total: apks.length })
     if (!r.ok) results.push({ file: p, ok: false, message: r.error })
     else results.push(...r.data.map((x) => ({ ...x, file: p })))
   }
@@ -3808,7 +3976,7 @@ function renderDrawerFoot(pkg) {
 // ------------------------------------------------------------ 截图
 
 // 预览器状态：scale 为缩放倍数，x/y 为相对居中的平移像素（屏幕坐标），fitMode 表示当前是「适应窗口」
-const viewer = { w: 0, h: 0, scale: 1, x: 0, y: 0, fitMode: true, drag: null, hasImg: false }
+const viewer = { w: 0, h: 0, scale: 1, x: 0, y: 0, fitMode: true, drag: null, hasImg: false, path: '' }
 const ZOOM_MIN = 0.05
 const ZOOM_MAX = 12
 
@@ -3820,10 +3988,19 @@ async function doScreenshot() {
   const r = await api.screen.capture(d.serial)
   setBusy(btn, false, '截取当前屏幕')
   if (!r.ok) return toast('截图失败：' + r.error, 'error')
+  viewer.path = r.data.path
   shotSetSrc(toFileUrl(r.data.path))
-  state.shots.unshift({ path: r.data.path, time: Date.now() })
-  renderShots()
+  // 从磁盘重读目录，保证缩略图与文件创建时间一致
+  loadShots()
   toast('已保存：' + r.data.path.split('\\').pop(), 'success')
+}
+
+/** 从截图目录读取全部图片，按创建时间倒序，刷新底栏 */
+async function loadShots() {
+  const r = await api.screen.listShots()
+  if (!r.ok) return
+  state.shots = r.data.files || []
+  renderShots()
 }
 
 function shotSetSrc(url) {
@@ -3926,6 +4103,31 @@ function bindShotViewer() {
 
   $('#btnShot').addEventListener('click', doScreenshot)
   $('#btnOpenShots').addEventListener('click', () => api.screen.openFolder())
+  // 扫描按钮：从磁盘重读截图目录，刷新底栏缩略图（非破坏性，不需要确认）
+  $('#btnShotScan').addEventListener('click', async () => {
+    const btn = $('#btnShotScan')
+    btn.classList.remove('scanning')
+    void btn.offsetWidth
+    btn.classList.add('scanning')
+    setTimeout(() => btn.classList.remove('scanning'), 600)
+    const r = await api.screen.listShots()
+    if (!r.ok) return toast('扫描失败：' + r.error, 'error')
+    state.shots = r.data.files || []
+    renderShots()
+    toast(`已扫描截图目录，共 ${state.shots.length} 张`, 'success')
+  })
+  // 齿轮按钮：打开设置抽屉，并滚动定位到「截图保存目录」那一行
+  $('#btnShotDirSet').addEventListener('click', () => {
+    openSettings()
+    requestAnimationFrame(() => {
+      const row = $('#setShotDirText')
+      if (row) {
+        row.scrollIntoView({ block: 'center' })
+        row.classList.add('setting-focus')
+        setTimeout(() => row.classList.remove('setting-focus'), 1600)
+      }
+    })
+  })
   $('#shotIn').addEventListener('click', () => shotZoomCenter(1.25))
   $('#shotOut').addEventListener('click', () => shotZoomCenter(1 / 1.25))
   $('#shotFit').addEventListener('click', shotFit)
@@ -3981,20 +4183,99 @@ function bindShotViewer() {
     rt = setTimeout(shotFit, 120)
   })
   img.addEventListener('error', () => toast('截图文件读取失败', 'error'))
+
+  // ---- 底栏缩略图条：左右按钮 + 滚轮横向 + 按住拖动滑动 ----
+  const strip = $('#shotHistory')
+  const step = () => Math.max(160, strip.clientWidth * 0.8)
+  $('#shotPrev').addEventListener('click', () => strip.scrollBy({ left: -step(), behavior: 'smooth' }))
+  $('#shotNext').addEventListener('click', () => strip.scrollBy({ left: step(), behavior: 'smooth' }))
+  // 竖向滚轮映射成横向滚动（横向滚轮/触控板保留原生行为）
+  strip.addEventListener(
+    'wheel',
+    (e) => {
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      if (!d) return
+      if (strip.scrollWidth <= strip.clientWidth) return
+      e.preventDefault()
+      strip.scrollLeft += d
+    },
+    { passive: false }
+  )
+  let swipe = null
+  strip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    swipe = { x: e.clientX, sl: strip.scrollLeft, moved: false }
+  })
+  strip.addEventListener('pointermove', (e) => {
+    if (!swipe) return
+    const dx = e.clientX - swipe.x
+    if (Math.abs(dx) > 4) swipe.moved = true
+    if (swipe.moved) strip.scrollLeft = swipe.sl - dx
+  })
+  const endSwipe = () => {
+    if (swipe && swipe.moved) {
+      suppressThumbClick = true
+      setTimeout(() => (suppressThumbClick = false), 60)
+    }
+    swipe = null
+  }
+  strip.addEventListener('pointerup', endSwipe)
+  strip.addEventListener('pointercancel', endSwipe)
+  strip.addEventListener('pointerleave', endSwipe)
 }
 
+// 拖动滑动后抑制一次缩略图点击，避免误触发预览
+let suppressThumbClick = false
+
 function renderShots() {
-  $('#shotHistory').innerHTML = state.shots
-    .slice(0, 24)
-    .map(
-      (s, i) =>
-        `<div class="shot-thumb" data-i="${i}" title="${esc(s.path)}"><img src="${toFileUrl(s.path)}" /></div>`
-    )
+  const strip = $('#shotHistory')
+  const shots = state.shots || []
+  if (!shots.length) {
+    strip.innerHTML = '<div class="shot-nohistory">还没有截图，点「截取当前屏幕」开始</div>'
+    return
+  }
+  strip.innerHTML = shots
+    .map((s, i) => {
+      const active = s.path === viewer.path ? ' active' : ''
+      const when = s.created ? new Date(s.created).toLocaleString('zh-CN', { hour12: false }) : ''
+      return (
+        `<div class="shot-thumb${active}" data-i="${i}" title="${esc(s.name || s.path)}${when ? ' · ' + when : ''}">` +
+        `<img src="${toFileUrl(s.path)}" loading="lazy" alt="${esc(s.name || '')}" />` +
+        `<button class="shot-del" title="删除这张截图" aria-label="删除截图">×</button>` +
+        `</div>`
+      )
+    })
     .join('')
   $$('#shotHistory .shot-thumb').forEach((el) => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', (e) => {
+      if (suppressThumbClick) return
+      // 点删除按钮时不当成预览
+      if (e.target.closest('.shot-del')) return
       const s = state.shots[Number(el.dataset.i)]
+      if (!s) return
+      viewer.path = s.path
       shotSetSrc(toFileUrl(s.path))
+      $$('#shotHistory .shot-thumb').forEach((n) => n.classList.toggle('active', n === el))
+    })
+    const del = el.querySelector('.shot-del')
+    del.addEventListener('click', async () => {
+      const s = state.shots[Number(el.dataset.i)]
+      if (!s) return
+      if (!confirm(`确定删除这张截图吗？\n\n${s.name}\n\n删除后不可恢复。`)) return
+      const r = await api.screen.deleteShot(s.path)
+      if (!r.ok) return toast('删除失败：' + r.error, 'error')
+      // 若删掉的正是当前预览，清空画面
+      if (viewer.path === s.path) {
+        viewer.path = ''
+        viewer.hasImg = false
+        const img = $('#shotImg')
+        img.hidden = true
+        img.removeAttribute('src')
+        $('#shotEmpty').hidden = false
+        $('#shotEmpty').textContent = '点「截取当前屏幕」开始'
+      }
+      toast('已删除：' + s.name)
+      loadShots()
     })
   })
 }
@@ -6538,6 +6819,7 @@ function switchTab(name) {
     const view = $('#logView')
     if (!view.childElementCount && state.log.raw.length) renderLog(true)
   }
+  if (name === 'screen') loadShots()
   if (name === 'mirror') mirrorOnShow()
   else if (mirror.on) mirrorStop('切到别的页面了')
   if (name === 'tools') toolsOnShow()
@@ -6623,7 +6905,7 @@ function bindUI() {
     })
   })
 
-  // 设备列表区域右键菜单：刷新 / 重启服务 / 诊断 / 复制序列号 / 转无线
+  // 设备列表区域右键菜单：刷新 / 重启服务 / 诊断 / 复制序列号 / 折叠无线面板
   bindDeviceCardMenu()
 
   // 应用页
@@ -6897,7 +7179,7 @@ function refreshCurrent() {
   }
   if (active === 'pane-overview') return loadInfo()
   if (active === 'pane-emus') return emuLoad()
-  if (active === 'pane-screen') return toast('截图页没有可刷新的数据，按 Ctrl+Shift+S 直接截屏')
+  if (active === 'pane-screen') return loadShots()
   toast('已刷新')
 }
 
@@ -6912,6 +7194,7 @@ async function boot() {
       setAppTick()
     })
   }
+  if (api.apps.onInstallProgress) api.apps.onInstallProgress((p) => showApkProgress(p))
   await loadNameCache()
   const r = await api.init()
   if (!r.ok) {

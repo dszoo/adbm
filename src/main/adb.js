@@ -19,7 +19,7 @@ const children = new Set()
 const logcatStreams = new Map()
 
 // ---------------------------------------------------------------- 路径探测
-// 具体顺序见 toolchain.js（手动 → 随包 → ADB_PATH → PATH → SDK 常见位置）
+// 具体顺序见 toolchain.js（手动 → ADB_PATH → PATH → SDK 常见位置 → 随包兜底）
 
 function findAdb() {
   return toolchain.resolveAdb('').path
@@ -585,7 +585,7 @@ async function diagnose() {
     push('adb 可执行文件', exists ? 'good' : 'bad', p, exists ? '' : '路径不存在，请重新指定')
   }
 
-  // 用的是哪一个 adb：手动 / 随包 / 环境变量 / PATH / SDK
+  // 用的是哪一个 adb：手动 / 环境变量 / PATH / SDK / 随包兜底
   if (p) {
     const info = getAdbInfo()
     const others = (info.candidates || []).filter(
@@ -593,13 +593,11 @@ async function diagnose() {
     )
     push(
       'adb 来源',
-      info.source === 'manual' ? 'good' : info.source === 'bundled' ? 'good' : 'warn',
+      'good',
       `${info.sourceText}：${p}`,
       info.source === 'manual'
-        ? '手动指定的优先于随包；想改回自动点下面「恢复自动」'
-        : info.source === 'bundled'
-          ? ''
-          : '机器上还有别的 adb，版本不一致时容易抢 5037；可点「恢复自动」改用随包版本'
+        ? '手动指定的优先于系统 adb；想改回默认点下面「恢复自动选 adb」'
+        : ''
     )
     if (others.length) {
       push(
@@ -845,20 +843,162 @@ async function listApps(serial) {
 /**
  * 安装 APK。多个文件默认视为「多个独立应用」，逐个装（拖拽多个 apk 是最常见的用法）；
  * 只有显式传入 split 组时才走 install-multiple。
+ *
+ * 单个 APK 走「push 到设备临时目录 + pm install」两步（等价于 adb install --no-streaming），
+ * 目的是能在 push 阶段按实际落盘字节数回报进度——adb install 本身不输出进度，
+ * 而且管道化时 adb push 也只给最终汇总，所以这里用 stat 轮询真实文件大小。
+ * opts.onProgress 收到 { phase, file, index, total, percent, transferred, totalBytes, speed, message, ok, final }
  */
 async function installApk(serial, files, opts = {}) {
+  const emit = (p) => {
+    if (typeof opts.onProgress !== 'function') return
+    try {
+      opts.onProgress(p)
+    } catch {
+      /* 进度回调不能影响安装本身 */
+    }
+  }
   const results = []
-  if (opts.split && files.length > 1) {
+  const fileCount = files.length
+  // 渲染层批量安装时一次只传一个文件，用 index/total 把整体进度串起来
+  const total = Number(opts.total) > 0 ? Number(opts.total) : fileCount
+  const offset = Number(opts.index) > 0 ? Number(opts.index) - 1 : 0
+  let doneCount = 0
+
+  if (opts.split && fileCount > 1) {
+    const label = files.map((f) => path.basename(f)).join(' + ')
+    const idx = offset + 1
+    emit({ phase: 'install', file: label, index: idx, total, percent: 0, indeterminate: true })
     const multi = ['-s', serial, 'install-multiple', '-r', '-g', ...files]
     const r = await run(multi, { timeout: 600000 })
     const msg = ((r.stdout || '') + (r.stderr || '')).trim()
-    return [{ file: files.map((f) => path.basename(f)).join(' + '), ok: r.ok && !/Failure/i.test(msg), message: msg }]
+    const ok = r.ok && !/Failure/i.test(msg)
+    emit({ phase: 'done', file: label, index: idx, total, percent: 100, ok, message: msg, final: true })
+    return [{ file: label, ok, message: msg }]
   }
-  for (const f of files) {
-    const r = await run(['-s', serial, 'install', '-r', '-g', f], { timeout: 600000 })
+
+  for (let i = 0; i < fileCount; i++) {
+    const f = files[i]
+    const idx = offset + i + 1
+    const name = path.basename(f)
+    let totalBytes = 0
+    try {
+      totalBytes = fs.statSync(f).size
+    } catch {
+      /* 文件被删了也交给 push 去报错 */
+    }
+    const remote = `/data/local/tmp/adbmanager-install-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.apk`
+    const basePercent = Math.round((i / total) * 100)
+    emit({ phase: 'push', file: name, index: idx, total, percent: basePercent, transferred: 0, totalBytes })
+
+    // push 期间轮询远端文件大小。stat 是只读命令，失败就保持上一次的数值。
+    let pushDone = false
+    let statBusy = false
+    let transferred = 0
+    let prevBytes = 0
+    let prevAt = Date.now()
+    let speed = 0
+    const poll = setInterval(async () => {
+      if (pushDone || statBusy) return
+      statBusy = true
+      try {
+        const s = await run(['-s', serial, 'shell', 'stat -c %s ' + remote], { timeout: 5000, noLog: true })
+        // push 可能已经结束，这条在途 stat 的结果不能再回退进度
+        if (pushDone) return
+        const n = Number(String(s.stdout || '').trim().split(/\s+/)[0])
+        if (Number.isFinite(n) && n > 0) transferred = Math.max(transferred, n)
+        const now = Date.now()
+        if (now - prevAt >= 600) {
+          speed = Math.max(0, (transferred - prevBytes) / ((now - prevAt) / 1000))
+          prevBytes = transferred
+          prevAt = now
+        }
+        const part = totalBytes > 0 ? Math.min(1, transferred / totalBytes) : 0
+        emit({
+          phase: 'push',
+          file: name,
+          index: idx,
+          total,
+          percent: Math.min(99, Math.round(basePercent + part * (90 / total))),
+          transferred,
+          totalBytes,
+          speed
+        })
+      } catch {
+        /* 单次 stat 失败不影响 push */
+      } finally {
+        statBusy = false
+      }
+    }, 250)
+
+    let push
+    try {
+      push = await run(['-s', serial, 'push', f, remote], { timeout: 600000, kind: 'apk-push' })
+    } finally {
+      pushDone = true
+      clearInterval(poll)
+    }
+
+    if (!push.ok) {
+      const msg = (push.stderr || push.stdout || '推送失败').trim()
+      // push 失败也可能在设备上留下了半个文件，同样清掉
+      await run(['-s', serial, 'shell', `rm -f ${remote}`], { timeout: 10000, noLog: true }).catch(() => {})
+      emit({
+        phase: 'error',
+        file: name,
+        index: idx,
+        total,
+        percent: basePercent,
+        transferred,
+        totalBytes,
+        message: msg
+      })
+      results.push({ file: name, ok: false, message: msg })
+      continue
+    }
+
+    emit({
+      phase: 'install',
+      file: name,
+      index: idx,
+      total,
+      percent: Math.round(((i + 0.92) / total) * 100),
+      transferred: totalBytes,
+      totalBytes
+    })
+    let r
+    try {
+      r = await run(['-s', serial, 'shell', `pm install -r -g ${remote}`], { timeout: 600000, kind: 'apk-install' })
+    } finally {
+      // 临时包必须清掉，否则会一直占着设备空间（失败时也要清）
+      await run(['-s', serial, 'shell', `rm -f ${remote}`], { timeout: 10000, noLog: true }).catch(() => {})
+    }
     const msg = ((r.stdout || '') + (r.stderr || '')).trim()
-    results.push({ file: path.basename(f), ok: r.ok && /Success/i.test(msg), message: msg })
+    const ok = r.ok && /Success/i.test(msg)
+    if (ok) doneCount++
+    else
+      emit({
+        phase: 'error',
+        file: name,
+        index: idx,
+        total,
+        percent: Math.round(((i + 0.92) / total) * 100),
+        transferred: totalBytes,
+        totalBytes,
+        message: msg
+      })
+    results.push({ file: name, ok, message: msg })
   }
+
+  emit({
+    phase: 'done',
+    index: offset + fileCount,
+    total,
+    percent: 100,
+    ok: doneCount === fileCount,
+    failed: fileCount - doneCount,
+    final: true
+  })
   return results
 }
 

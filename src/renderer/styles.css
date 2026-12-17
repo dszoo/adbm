@@ -596,6 +596,26 @@ select.input {
   padding: 0 4px;
   flex: 0 0 auto;
 }
+/* 顽固残留标记：提示这一行右键能清理；正常连接的设备不会出现 */
+.dev-item .dbadge-residue {
+  font-size: 9px;
+  color: #ffcf8a;
+  background: rgba(255, 180, 58, 0.13);
+  border: 1px solid rgba(255, 180, 58, 0.32);
+  border-radius: 4px;
+  padding: 0 4px;
+  flex: 0 0 auto;
+}
+/* 重复 mDNS 连接标记：带 (2) 编号的条目，右键可单独断开 */
+.dev-item .dbadge-dup {
+  font-size: 9px;
+  color: #9fc4ff;
+  background: rgba(90, 150, 255, 0.13);
+  border: 1px solid rgba(90, 150, 255, 0.32);
+  border-radius: 4px;
+  padding: 0 4px;
+  flex: 0 0 auto;
+}
 
 .empty-mini {
   font-size: 11.5px;
@@ -896,6 +916,21 @@ select.input {
 .toolbar.wrap {
   flex-wrap: wrap;
 }
+/* 工具栏右侧图标组（扫描 / 设置），推到最右 */
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+/* 扫描按钮旋转反馈 */
+#btnShotScan.scanning {
+  animation: shot-spin 0.6s linear;
+}
+@keyframes shot-spin {
+  to { transform: rotate(360deg); }
+}
 
 .seg {
   display: flex;
@@ -1140,16 +1175,66 @@ select.input {
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
-.shot-history {
+/* 底栏截图条：左右按钮 + 可横向滑动的缩略图轨道 */
+.shot-strip {
   flex: 0 0 auto;
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   margin-top: 12px;
-  flex-wrap: wrap;
-  max-height: 118px;
-  overflow-y: auto;
+}
+.shot-nav {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 110px;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--dim);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+.shot-nav:hover {
+  color: var(--text);
+  background: var(--line2);
+}
+.shot-history {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 114px;
+  padding-bottom: 4px;
+  scroll-behavior: smooth;
+  touch-action: pan-x;
+  cursor: grab;
+}
+.shot-history:active {
+  cursor: grabbing;
+}
+.shot-history::-webkit-scrollbar {
+  height: 6px;
+}
+.shot-history::-webkit-scrollbar-thumb {
+  background: var(--line2);
+  border-radius: 3px;
+}
+.shot-nohistory {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--dim2, #6b7280);
+  font-size: 12px;
 }
 .shot-thumb {
+  position: relative;
+  flex: 0 0 auto;
   width: 62px;
   height: 110px;
   border-radius: 6px;
@@ -1157,15 +1242,46 @@ select.input {
   overflow: hidden;
   cursor: pointer;
   background: #0b0e15;
+  transition: border-color 0.15s;
 }
 .shot-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  pointer-events: none;
 }
 .shot-thumb:hover {
   border-color: var(--accent);
+}
+.shot-thumb.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.shot-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffd0d0;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.shot-thumb:hover .shot-del {
+  opacity: 1;
+}
+.shot-del:hover {
+  background: var(--red, #ff5f5f);
+  color: #fff;
 }
 
 /* ============================================================ Logcat */
@@ -1305,6 +1421,71 @@ body.scrcpy-live .toast {
   border-color: rgba(255, 95, 95, 0.5);
   background: #2a1618;
   color: #ffc0c0;
+}
+/* APK 安装进度：右下角常驻卡片，安装期间原地更新 */
+.toast.apk-progress {
+  min-width: 260px;
+  max-width: 340px;
+  padding: 12px 14px;
+  white-space: normal;
+}
+.apk-prog-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.apk-prog-pct {
+  color: var(--accent2);
+  font-variant-numeric: tabular-nums;
+}
+.apk-prog-file {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--dim2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.apk-prog-bar {
+  margin-top: 9px;
+  height: 5px;
+  border-radius: 4px;
+  background: var(--line2);
+  overflow: hidden;
+}
+.apk-prog-bar > i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 4px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.apk-prog-bar.busy > i {
+  animation: apkProgPulse 1.2s ease-in-out infinite;
+}
+.apk-prog-meta {
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--dim2);
+}
+.toast.apk-progress.success .apk-prog-bar > i {
+  background: #33cc7a;
+}
+.toast.apk-progress.error .apk-prog-bar > i {
+  background: #ff5f5f;
+}
+@keyframes apkProgPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 @keyframes slideIn {
   from {
@@ -1966,6 +2147,7 @@ body.file-drop-active .app-shell {
   overflow: hidden;
 }
 .xf-bar-fill {
+  display: block; /* span 默认 inline，不设 block 则 width 不生效，彩色填充条永远不显示 */
   height: 100%;
   border-radius: 3px;
   background: var(--accent);
@@ -2330,6 +2512,15 @@ body.file-drop-active .app-shell {
   border-bottom: 1px dashed rgba(47, 58, 80, 0.55);
 }
 .set-row:last-child { border-bottom: 0; }
+/* 从截图页齿轮按钮跳转过来时，高亮「截图保存目录」设置项 */
+.setting-focus {
+  border-radius: 4px;
+  animation: setting-focus-flash 1.6s ease;
+}
+@keyframes setting-focus-flash {
+  0%, 65% { background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 24%, transparent); }
+  100% { background: transparent; box-shadow: 0 0 0 6px transparent; }
+}
 /* 输入框单独占一行的设置项（默认上传目录） */
 .set-row.set-row-col { flex-wrap: wrap; align-items: flex-start; }
 .set-row.set-row-col > div:first-child { flex: 1 1 100%; min-width: 0; }

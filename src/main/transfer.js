@@ -93,6 +93,60 @@ function pump() {
   }
 }
 
+// adb shell 把整条命令交给设备 sh 执行，含空格/引号的远端路径需要转义
+function shellQuote(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'"
+}
+
+// 新版 adb（37.x / 1.0.41）在输出走管道（程序捕获）时不再打印中间的 "[NN%]" 进度，
+// 只有结束那一行汇总，所以旧的按行解析百分比拿不到任何中间值，进度条会一直停在 0%。
+// 改为自己读「已落盘字节数」：push 读设备端目标文件，pull 读本机目标文件。
+// 目录任务（push 一个文件夹）没有单一目标文件、拿不到准确字节数，跳过轮询。
+function startProgressPoll(t) {
+  if (!t.total) return null
+  let busy = false
+  const localFile =
+    t.kind === 'pull' ? path.join(t.local || '', path.basename(t.remote || '')) : ''
+  const quoteRemote = shellQuote(t.remote || '')
+  const timer = setInterval(async () => {
+    if (t.state !== 'running' || busy) return
+    busy = true
+    try {
+      let bytes = 0
+      if (t.kind === 'push') {
+        const r = await adb.run(['-s', t.serial, 'shell', 'stat -c %s ' + quoteRemote], {
+          timeout: 5000,
+          noLog: true
+        })
+        const n = Number(String(r.stdout || '').trim().split(/\s+/)[0])
+        if (Number.isFinite(n) && n > 0) bytes = n
+      } else {
+        try {
+          bytes = fs.statSync(localFile).size
+        } catch {
+          bytes = 0
+        }
+      }
+      if (t.state !== 'running') return
+      if (bytes > 0 && bytes <= t.total * 1.02) {
+        const pct = Math.min(99, Math.round((bytes / t.total) * 100))
+        if (pct > t.percent) {
+          t.percent = pct
+          t.bytes = bytes
+          const dt = (Date.now() - t.startedAt) / 1000
+          if (dt > 0.8) t.speed = Math.round(bytes / dt)
+          flush()
+        }
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      busy = false
+    }
+  }, 250)
+  return timer
+}
+
 function run(t) {
   const args =
     t.kind === 'push'
@@ -119,6 +173,7 @@ function run(t) {
     return
   }
   t.child = child
+  const pollTimer = startProgressPoll(t)
 
   const bufRef = { s: '' }
   const onData = (d) => {
@@ -133,6 +188,7 @@ function run(t) {
   child.stderr.on('data', onData)
 
   const finish = (code) => {
+    if (pollTimer) clearInterval(pollTimer)
     running--
     t.child = null
     const now = Date.now()
@@ -166,7 +222,8 @@ function takeLine(t, line) {
   const m = s.match(/(\d{1,3})%/)
   if (m) {
     const p = Math.max(0, Math.min(100, Number(m[1])))
-    if (p !== t.percent) {
+    // 只升不降：stat 轮询可能已经推进到更高百分比，别被旧 adb 的百分比回拉
+    if (p > t.percent) {
       t.percent = p
       if (t.total) t.bytes = Math.round((t.total * p) / 100)
       const dt = (Date.now() - t.startedAt) / 1000

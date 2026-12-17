@@ -4,14 +4,16 @@
 // 免得出现「界面显示 A、scrcpy 用 B、模拟器从 C 反推 SDK」三套结果。
 //
 // 顺序（前者覆盖后者）：
-//   1. 手动指定（界面上选的，存在设置里）
-//   2. 随包 resources/platform-tools/adb.exe —— 版本跟着应用走，不赌用户机器
-//   3. 环境变量 ADB_PATH —— 开发和高级用户临时覆盖
-//   4. 系统 PATH —— where.exe adb 的全部结果
-//   5. 常见 SDK 安装位置
+//   1. 手动指定（界面上选的，存在设置里，属于显式覆盖）
+//   2. 环境变量 ADB_PATH —— 系统级显式覆盖
+//   3. 系统 PATH —— where.exe adb 的全部结果
+//   4. 常见 SDK 安装位置
+//   5. 随包 resources/platform-tools/adb.exe —— 系统里一个 adb 都没有时的兜底
+//
+// 也就是说：系统装了 adb 就用系统的，没装才用内置那份。
 //
 // 另外：SDK 根目录的发现跟「当前用哪个 adb」解耦（sdkRoots），
-// 否则一旦优先用随包 adb，反推出来的 SDK 会变成 <应用目录>\resources，模拟器就找不到了。
+// 否则一旦用随包 adb 兜底，反推出来的 SDK 会变成 <应用目录>\resources，模拟器就找不到了。
 
 const fs = require('fs')
 const path = require('path')
@@ -96,11 +98,12 @@ function dedupe(list) {
 function resolveAdb(manualPath) {
   const cands = []
   if (manualPath) cands.push({ path: manualPath, source: 'manual' })
-  const bundled = bundledAdb()
-  if (bundled) cands.push({ path: bundled, source: 'bundled' })
   if (process.env.ADB_PATH) cands.push({ path: process.env.ADB_PATH, source: 'env' })
   for (const p of pathAdbAll()) cands.push({ path: p, source: 'path' })
   for (const p of sdkAdbCandidates()) cands.push({ path: p, source: 'sdk' })
+  // 内置的最后兜底：机器上找不到任何系统 adb 时才用它
+  const bundled = bundledAdb()
+  if (bundled) cands.push({ path: bundled, source: 'bundled' })
 
   const all = dedupe(cands).map((it) => ({ ...it, exists: isFile(it.path) }))
   const hit = all.find((it) => it.exists) || null

@@ -406,12 +406,20 @@
                   <button id="shot1x" class="btn ghost" title="原始比例 100%">1:1</button>
                 </div>
                 <span class="dim" id="shotTip">滚轮缩放 · 按住拖动平移 · 双击切换</span>
+                <div class="toolbar-right">
+                  <button id="btnShotScan" class="btn icon" title="扫描截图目录（刷新）">⟳</button>
+                  <button id="btnShotDirSet" class="btn icon" title="设置截图保存目录">⚙</button>
+                </div>
               </div>
               <div class="shot-stage" id="shotStage">
                 <div class="shot-empty" id="shotEmpty">点「截取当前屏幕」开始</div>
                 <img id="shotImg" class="shot-img" alt="screenshot" draggable="false" hidden />
               </div>
-              <div class="shot-history" id="shotHistory"></div>
+              <div class="shot-strip">
+                <button id="shotPrev" class="btn icon shot-nav" title="向前查看（←）" aria-label="向前查看">‹</button>
+                <div class="shot-history" id="shotHistory"></div>
+                <button id="shotNext" class="btn icon shot-nav" title="向后查看（→）" aria-label="向后查看">›</button>
+              </div>
             </section>
 
             <!-- ---------- Logcat ---------- -->

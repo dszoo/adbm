@@ -68,7 +68,8 @@ contextBridge.exposeInMainWorld('api', {
     namesCache: () => invoke('apps:namesCache'),
     namesClear: () => invoke('apps:namesClear'),
     aaptInfo: () => invoke('apps:aaptInfo'),
-    onNameProgress: (cb) => on('appmeta:progress', cb)
+    onNameProgress: (cb) => on('appmeta:progress', cb),
+    onInstallProgress: (cb) => on('app:apkInstallProgress', cb)
   },
 
   // 拖拽进来的文件拿到真实本地路径（Electron 32+ 已移除 File.path）
@@ -136,6 +137,8 @@ contextBridge.exposeInMainWorld('api', {
   screen: {
     capture: (serial) => invoke('screen:capture', serial),
     openFolder: () => invoke('screen:openFolder'),
+    listShots: () => invoke('screen:listShots'),
+    deleteShot: (file) => invoke('screen:deleteShot', file),
     offTimeout: (serial, ms) => invoke('screen:offTimeout', serial, ms)
   },
 
@@ -220,7 +223,17 @@ contextBridge.exposeInMainWorld('api', {
     devices: () => invoke('emu:devices'),
     images: () => invoke('emu:images'),
     create: (opts) => invoke('emu:create', opts),
-    openSdk: () => invoke('emu:openSdk')
+    openSdk: () => invoke('emu:openSdk'),
+    // 顽固模拟器残留：探测 / 优雅关闭 / 断开 adb / 强制结束进程
+    residue: {
+      probe: (serial) => invoke('emu:residue:probe', serial),
+      close: (serial) => invoke('emu:residue:close', serial),
+      disconnect: (serial) => invoke('emu:residue:disconnect', serial),
+      forceKill: (serial) => invoke('emu:residue:forceKill', serial),
+      // 重复 mDNS 连接：只断带编号的那条，保留同名主连接
+      dupProbe: (serial) => invoke('emu:residue:dupProbe', serial),
+      dupDisconnect: (serial) => invoke('emu:residue:dupDisconnect', serial)
+    }
   },
 
   // SDK 组件（自建：直连 Google 仓库清单下载，不走 sdkmanager）

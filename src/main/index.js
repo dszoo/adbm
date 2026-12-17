@@ -327,6 +327,123 @@ async function runSelfTest() {
     say('ST_SHOT_DEVMENU', await snap('devmenu'))
     await exec("hideMenu(); window.addEventListener('blur', hideMenu)")
 
+    // 设备行右键：残留模拟器才有清理三项；正常设备不能出现（防止误伤正常连接）
+    const rowMenuRes = await exec(
+      `(function(){
+        window.removeEventListener('blur', hideMenu)
+        const open = (el) => {
+          hideMenu()
+          const r = el.getBoundingClientRect()
+          el.dispatchEvent(new MouseEvent('contextmenu', { bubbles:true, cancelable:true, clientX:r.left+40, clientY:r.top+10 }))
+          const m = document.querySelector('.ctx-menu')
+          const items = m ? Array.from(m.querySelectorAll('button')).map(b=>b.textContent) : []
+          hideMenu()
+          return items
+        }
+        // 用一份临时数据验菜单归属，不动真实设备
+        const backup = state.devices.slice()
+        const oldCur = state.current
+        state.devices = [
+          { serial: 'emulator-5554', state: 'offline', model: 'residue-emulator', addr: '' },
+          { serial: '192.0.2.10:5555', state: 'device', model: 'normal-phone', addr: '192.0.2.10:5555', wireless: true }
+        ]
+        state.current = '192.0.2.10:5555'
+        renderDevices()
+        const rows = Array.from(document.querySelectorAll('#deviceList .dev-item'))
+        const bySerial = (s) => rows.find(x => x.dataset.serial === s)
+        const resRow = bySerial('emulator-5554')
+        const normalRow = bySerial('192.0.2.10:5555')
+        const residue = resRow ? open(resRow) : []
+        const normal = normalRow ? open(normalRow) : []
+        const badge = document.querySelectorAll('#deviceList .dbadge-residue').length
+        state.devices = backup
+        state.current = oldCur
+        renderDevices()
+        window.addEventListener('blur', hideMenu)
+        const has = (arr, s) => arr.some(x => x.indexOf(s) >= 0)
+        return {
+          residue, normal, badge,
+          residueOk: ['关闭残留模拟器','断开 adb 连接','强制结束模拟器进程'].every(s => has(residue, s)),
+          normalOk: !['关闭残留模拟器','断开 adb 连接','强制结束模拟器进程'].some(s => has(normal, s))
+        }
+      })()`
+    )
+    say('ST_RESIDUE_ROW_MENU', rowMenuRes)
+    say('ST_RESIDUE_ROW_MENU_OK', !!(rowMenuRes && rowMenuRes.residueOk && rowMenuRes.normalOk && rowMenuRes.badge === 1))
+    // 后端守卫：正常设备 / 假串口都必须被拒绝，不能真的执行清理
+    const residueGuard = await exec(
+      `(async function(){
+        // 用绝不存在的串口验证守卫；正常设备与假串口都必须被拒绝，不能真的动进程
+        const serials = ['192.0.2.10:5555', 'selftest-no-such-device']
+        const out = []
+        for (const s of serials) {
+          const r = await api.emu.residue.forceKill(s)
+          out.push({ serial: s, ok: r.ok, err: r.error || '' })
+        }
+        return out
+      })()`
+    )
+    say('ST_RESIDUE_GUARD', residueGuard)
+    say('ST_RESIDUE_GUARD_OK', !!(residueGuard && residueGuard.length === 2 && residueGuard.every((x) => x.ok === false)))
+
+    // 重复 mDNS：带 (2) 编号的那条才有「断开这条重复连接」，主连接/正常设备不能出现
+    const dupRowMenu = await exec(
+      `(function(){
+        window.removeEventListener('blur', hideMenu)
+        const open = (el) => {
+          hideMenu()
+          const r = el.getBoundingClientRect()
+          el.dispatchEvent(new MouseEvent('contextmenu', { bubbles:true, cancelable:true, clientX:r.left+40, clientY:r.top+10 }))
+          const m = document.querySelector('.ctx-menu')
+          const items = m ? Array.from(m.querySelectorAll('button')).map(b=>b.textContent) : []
+          hideMenu()
+          return items
+        }
+        const backup = state.devices.slice()
+        const oldCur = state.current
+        const mainS = 'adb-selftest-dupe._adb-tls-connect._tcp'
+        const dupS = 'adb-selftest-dupe (2)._adb-tls-connect._tcp'
+        state.devices = [
+          { serial: mainS, state: 'device', model: 'dup-main', addr: '', wireless: true },
+          { serial: dupS, state: 'device', model: 'dup-two', addr: '', wireless: true },
+          { serial: '192.0.2.11:5555', state: 'device', model: 'normal-phone', addr: '192.0.2.11:5555', wireless: true }
+        ]
+        state.current = mainS
+        renderDevices()
+        const rows = Array.from(document.querySelectorAll('#deviceList .dev-item'))
+        const bySerial = (s) => rows.find(x => x.dataset.serial === s)
+        const dupRow = bySerial(dupS)
+        const mainRow = bySerial(mainS)
+        const normalRow = bySerial('192.0.2.11:5555')
+        const dup = dupRow ? open(dupRow) : []
+        const main = mainRow ? open(mainRow) : []
+        const normal = normalRow ? open(normalRow) : []
+        const badge = document.querySelectorAll('#deviceList .dbadge-dup').length
+        state.devices = backup
+        state.current = oldCur
+        renderDevices()
+        window.addEventListener('blur', hideMenu)
+        const has = (arr, s) => arr.some(x => x.indexOf(s) >= 0)
+        return {
+          dup, main, normal, badge,
+          dupOk: has(dup, '断开这条重复连接'),
+          mainOk: !has(main, '断开这条重复连接'),
+          normalOk: !has(normal, '断开这条重复连接')
+        }
+      })()`
+    )
+    say('ST_DUP_ROW_MENU', dupRowMenu)
+    say('ST_DUP_ROW_MENU_OK', !!(dupRowMenu && dupRowMenu.dupOk && dupRowMenu.mainOk && dupRowMenu.normalOk && dupRowMenu.badge === 1))
+    // 后端守卫：假串口必须被拒绝，不能真的断开任何连接
+    const dupGuard = await exec(
+      `(async function(){
+        const r = await api.emu.residue.dupDisconnect('adb-selftest-no-such (2)._adb-tls-connect._tcp')
+        return { ok: r.ok, err: r.error || '' }
+      })()`
+    )
+    say('ST_DUP_GUARD', dupGuard)
+    say('ST_DUP_GUARD_OK', !!(dupGuard && dupGuard.ok === false))
+
     // 投屏：取一帧 + 连续 4 秒 + 一次点击
 
     await exec("switchTab('mirror')")
