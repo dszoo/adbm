@@ -83,6 +83,7 @@ function register(win) {
   // 便携版：等本进程退出后用新文件覆盖当前 exe 并重启（不弹控制台）
   handle('app:updateApply', async (_e, file) => update.applyPortable(file))
   handle('app:updateReveal', async (_e, file) => update.reveal(file))
+  handle('app:openDownloadDir', async () => update.openDownloadDir())
   handle('shell:openExternal', async (_e, url) => {
     const u = String(url || '')
     if (!/^https?:\/\//i.test(u)) throw new Error('只允许打开 http/https 链接')

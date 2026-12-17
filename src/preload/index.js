@@ -273,6 +273,7 @@ contextBridge.exposeInMainWorld('api', {
     updateInstall: (file) => invoke('app:updateInstall', file),
     updateApply: (file) => invoke('app:updateApply', file),
     updateReveal: (file) => invoke('app:updateReveal', file),
+    openDownloadDir: () => invoke('app:openDownloadDir'),
     onUpdateProgress: (cb) => on('app:updateProgress', cb)
   }
 })

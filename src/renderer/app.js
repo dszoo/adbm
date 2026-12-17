@@ -5,6 +5,9 @@ const $$ = (s) => Array.from(document.querySelectorAll(s))
 // 注意：preload 通过 contextBridge 暴露的 window.api 是不可配置属性，
 // 这里不能再声明同名 const，直接使用 window.api 的全局绑定即可。
 
+// GitHub release 发布页（检查更新没跑过时，发布页图标也能用这个默认地址打开）
+const RELEASE_URL = 'https://github.com/dszoo/adbm/releases/latest'
+
 const STATE_TEXT = {
   device: '在线',
   offline: '离线',
@@ -48,7 +51,7 @@ const state = {
   settings: {},
   shots: [],
   // 检查更新 / 应用内下载：跨多次打开设置面板保留状态
-  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: '', mode: 'setup', inAppDir: false },
+  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: RELEASE_URL, mode: 'setup', inAppDir: false },
   // SDK 组件抽屉：清单、筛选、正在装的包、最后一次进度
   sdk: { rows: [], families: [], sdk: '', filter: 'all', preview: false, accept: false, busy: '', prog: null },
   perf: {
@@ -899,7 +902,8 @@ function openSettings() {
           <button class="btn ghost tiny" id="setCheckUpdate">检查更新</button>
           <button class="btn primary tiny hidden" id="setUpdateDownload">下载更新</button>
           <button class="btn ghost tiny hidden" id="setUpdateInstall">立即安装</button>
-          <button class="btn ghost tiny hidden" id="setOpenRelease">打开发布页</button>
+          <button class="btn icon sm hidden" id="setOpenDownloadDir" title="打开下载文件位置" aria-label="打开下载文件位置">📁</button>
+          <button class="btn icon sm hidden" id="setOpenRelease" title="打开发布页" aria-label="打开发布页">↗</button>
         </div>
       </div>
       <div id="setUpdateProg" class="sc-progress hidden"><div class="sc-bar"><i></i></div><div class="sc-ptext"></div></div>
@@ -957,7 +961,7 @@ function openSettings() {
     state.update.hasUpdate = !!d.hasUpdate
     state.update.latest = d.latest || ''
     state.update.current = d.current || ''
-    state.update.url = d.url || ''
+    state.update.url = d.url || RELEASE_URL
     state.update.mode = portable ? 'portable' : 'setup'
     if (d.hasUpdate) {
       if (state.update.phase !== 'done') state.update.phase = 'ready'
@@ -999,37 +1003,55 @@ function openSettings() {
     u.inAppDir = !!r.data.inAppDir
     updRender()
   })
-  // 安装版：启动安装包并退出；便携版：同目录就直接原地替换并重启，否则退回收拾文件
+  // 下载完成后点这里：先关闭本程序 → 替换/复制新文件 → 完成后自动重新打开。
+  // 便携版走 VBS 帮手原地替换并重启（同目录），安装版启动安装包由它接管替换与重启；
+  // 包不在程序目录时只能打开所在文件夹让用户手动替换（非破坏性，不确认）。
   $('#setUpdateInstall').addEventListener('click', async () => {
     const u = state.update
     if (!u.path) return
+    if (u.mode === 'portable' && !u.inAppDir) {
+      const r = await api.app.updateReveal(u.path)
+      if (!r.ok) return toast('打开失败：' + r.error, 'error')
+      return
+    }
+    // 覆盖当前程序属于重要操作，先二次确认，并把「关闭→替换/复制→自动打开」讲清楚
+    const flow =
+      u.mode === 'portable'
+        ? `将先关闭本程序，再用刚下载的 v${u.latest || ''} 覆盖当前程序，替换完成后自动重新打开。`
+        : `将先关闭本程序并启动安装包，完成升级后自动重新打开。`
+    if (!confirm(`确认更新到 v${u.latest || ''}？\n\n${flow}\n\n过程中请勿手动关闭程序或移动程序文件。继续？`)) return
+    const btn = $('#setUpdateInstall')
+    btn.disabled = true
     if (u.mode === 'portable') {
-      if (!u.inAppDir) {
-        const r = await api.app.updateReveal(u.path)
-        if (!r.ok) return toast('打开失败：' + r.error, 'error')
-        return
-      }
-      const btn = $('#setUpdateInstall')
-      btn.disabled = true
       const r = await api.app.updateApply(u.path)
       if (!r.ok) {
         btn.disabled = false
         return toast('替换失败：' + r.error, 'error')
       }
-      toast('正在替换程序，本程序会自动退出并重启', 'success')
+      toast('正在关闭并替换程序，完成后会自动重新打开', 'success')
       return
     }
-    const btn = $('#setUpdateInstall')
-    btn.disabled = true
     const r = await api.app.updateInstall(u.path)
     if (!r.ok) {
       btn.disabled = false
       return toast('启动安装包失败：' + r.error, 'error')
     }
-    toast('安装程序已启动，本程序将自动退出', 'success')
+    toast('安装程序已启动，本程序将自动关闭', 'success')
   })
   $('#setOpenRelease').addEventListener('click', () => {
-    if (state.update.url) api.misc.openExternal(state.update.url)
+    api.misc.openExternal(state.update.url || RELEASE_URL)
+  })
+  // 文件按钮：在资源管理器里定位到刚下载的更新包文件本身（非破坏性，不需确认）。
+  // 该按钮只在 phase=done 时显示，u.path 一定有值；万一没有则退回打开下载目录。
+  $('#setOpenDownloadDir').addEventListener('click', async () => {
+    const u = state.update
+    if (!u.path) {
+      const r = await api.app.openDownloadDir()
+      if (!r.ok) return toast('打开下载目录失败：' + r.error, 'error')
+      return
+    }
+    const r = await api.app.updateReveal(u.path)
+    if (!r.ok) return toast('定位更新文件失败：' + r.error, 'error')
   })
 
   $('#setAutoReconnect').addEventListener('change', (e) => {
@@ -1102,8 +1124,12 @@ function updRender() {
   const dl = $('#setUpdateDownload')
   const inst = $('#setUpdateInstall')
   const rel = $('#setOpenRelease')
-  if (!msg || !prog || !dl || !inst || !rel) return
+  const dlDir = $('#setOpenDownloadDir')
+  if (!msg || !prog || !dl || !inst || !rel || !dlDir) return
+  // 「打开下载文件位置」只在检查过更新、且确实下载完成后才显示：
+  // 此时下载目录里才有我们刚下的安装包，按钮才有意义；其它阶段一律隐藏。
   const u = state.update
+  dlDir.classList.toggle('hidden', u.phase !== 'done')
   const portable = u.mode === 'portable'
   const busy = u.phase === 'meta' || u.phase === 'downloading'
   prog.classList.toggle('hidden', !(busy || u.phase === 'done' || u.phase === 'error' || u.phase === 'cancel'))
@@ -1132,7 +1158,8 @@ function updRender() {
   inst.classList.toggle('hidden', u.phase !== 'done')
   inst.disabled = false
   inst.textContent = portable ? (u.inAppDir ? '立即更新' : '打开所在文件夹') : '立即安装'
-  rel.classList.toggle('hidden', !u.hasUpdate)
+  // 发布页是常驻入口：不管有没有新版都能点开看 releases，不随 hasUpdate 隐藏
+  rel.classList.remove('hidden')
   if (u.phase === 'done') {
     msg.innerHTML = portable
       ? u.inAppDir
@@ -7045,7 +7072,7 @@ function bindUI() {
       u.name = p.name || u.name
       u.total = p.size || u.total
       u.latest = p.version || u.latest
-      toast('新版已下载到系统「下载」目录', 'success')
+      toast('新版已下载完成', 'success')
     } else if (p.phase === 'error') {
       u.phase = 'error'
       u.error = p.error || ''

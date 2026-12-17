@@ -194,6 +194,33 @@ async function downloadAsset(url, dest, expectSize, ver) {
  * 便携版优先放到便携 exe 所在目录（同名新版本文件，不会覆盖正在运行的那个），
  * 目录不可写（U 盘只读、Program Files）时退回系统「下载」目录。
  */
+
+/**
+ * 更新包落地目录：便携版优先程序目录（可写时），否则系统下载目录。
+ * kind 省略时按当前运行形态推断，和 download() 的默认选择一致。
+ */
+function downloadDir(kind) {
+  const k = kind === 'portable' || kind === 'setup' ? kind : runtimeKind() === 'portable' ? 'portable' : 'setup'
+  if (k === 'portable' && process.env.PORTABLE_EXECUTABLE_DIR) {
+    const pd = process.env.PORTABLE_EXECUTABLE_DIR
+    try {
+      fs.accessSync(pd, fs.constants.W_OK)
+      return pd
+    } catch {
+      /* 目录不可写就用下载目录 */
+    }
+  }
+  return app.getPath('downloads')
+}
+
+/** 在资源管理器里打开更新包的下载目录 */
+async function openDownloadDir() {
+  const { shell } = require('electron')
+  const err = await shell.openPath(downloadDir())
+  if (err) throw new Error(err)
+  return true
+}
+
 async function download(kind) {
   if (job) throw new Error('已经在下载了')
   const auto = runtimeKind() === 'portable' ? 'portable' : 'setup'
@@ -338,4 +365,4 @@ function applyPortable(file) {
   return true
 }
 
-module.exports = { check, download, cancel, install, reveal, applyPortable, onProgress, cmpVer, REPO }
+module.exports = { check, download, cancel, install, reveal, downloadDir, openDownloadDir, applyPortable, onProgress, cmpVer, REPO }
