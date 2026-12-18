@@ -8,10 +8,14 @@ const store = require('./store')
 const ipc = require('./ipc')
 const appmeta = require('./appmeta')
 const scrcpy = require('./scrcpy')
+const tray = require('./tray')
 
 let win = null
 let pollTimer = null
 let lastSig = ''
+let isQuitting = false // 只有走「退出」/before-quit 才真正关窗口，否则点关闭按钮只隐藏到托盘
+let trayDevices = [] // 最近一次轮询的设备快照，供托盘菜单用
+let trayCurrent = '' // 当前选中的设备串口，供托盘菜单打勾用
 
 // 单实例：重复启动就聚焦已有窗口
 const gotLock = app.requestSingleInstanceLock()
@@ -19,10 +23,7 @@ if (!gotLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (win) {
-      if (win.isMinimized()) win.restore()
-      win.focus()
-    }
+    showWindow()
   })
 }
 
@@ -88,9 +89,57 @@ function createWindow() {
     console.log('[did-fail-load]', code, desc)
   })
 
+  // 点窗口关闭按钮只隐藏到托盘；真正退出由托盘「退出」或 before-quit 触发
+  win.on('close', (e) => {
+    if (isQuitting) return
+    e.preventDefault()
+    win.hide()
+  })
+
   win.on('closed', () => {
     win = null
   })
+}
+
+// ------------------------------------------------------------ 托盘桥接
+function sendToRenderer(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
+function showWindow() {
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+  } else if (!isQuitting) {
+    createWindow()
+  }
+}
+
+function quitApp() {
+  if (isQuitting) return
+  isQuitting = true
+  tray.destroy()
+  app.quit()
+}
+
+function setupTray() {
+  tray.create({
+    devices: () => trayDevices,
+    current: () => trayCurrent,
+    onShow: showWindow,
+    onSettings: () => {
+      showWindow()
+      sendToRenderer('tray:openSettings')
+    },
+    onSelectDevice: (serial) => sendToRenderer('tray:selectDevice', { serial }),
+    onQuit: quitApp
+  })
+}
+
+function setTrayCurrent(serial) {
+  trayCurrent = serial || ''
+  tray.refreshMenu()
 }
 
 // ------------------------------------------------------------ 设备轮询
@@ -100,6 +149,8 @@ async function pollDevices(force = false) {
     const sig = devices.map((d) => `${d.serial}|${d.state}|${d.model}`).join(';')
     if (force || sig !== lastSig) {
       lastSig = sig
+      trayDevices = devices
+      tray.refreshMenu()
       if (win && !win.isDestroyed()) win.webContents.send('devices:changed', devices)
     }
     maintainReconnect(devices)
@@ -218,6 +269,8 @@ app.whenReady().then(async () => {
 
   createWindow()
   ipc.register(win)
+  ipc.setTrayCurrentHandler(setTrayCurrent)
+  setupTray()
 
   // 提前把 scrcpy 嵌入助手编译起来（首次约 4~5 秒），别等到点投屏时才卡
   if (process.platform === 'win32') {
@@ -237,18 +290,29 @@ app.whenReady().then(async () => {
   if (process.env.ADBTOOL_EMUCHECK === '1') runEmuCheck()
   if (process.env.ADBTOOL_FSCHECK === '1') runFsCheck()
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (isQuitting) return
+    // 窗口只是隐藏到托盘时，激活应把它显示出来；确实没有窗口了才新建
+    if (win && !win.isDestroyed()) showWindow()
+    else if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
 
+// 窗口被关闭（托盘退出 / 系统关机等）时走这里：清定时器、销毁托盘、结束进程
 app.on('window-all-closed', () => {
   if (pollTimer) clearInterval(pollTimer)
+  tray.destroy()
   adb.killAll()
-  app.quit()
+  if (!isQuitting) {
+    isQuitting = true
+    app.quit()
+  }
 })
 
+// before-quit 是「最终退出」的唯一入口：设置标志让 close 拦截放行，并清理托盘
 app.on('before-quit', () => {
+  isQuitting = true
   if (pollTimer) clearInterval(pollTimer)
+  tray.destroy()
   // 嵌入的 scrcpy 是主窗口的子窗口，不主动结束会留一个没有窗口的进程
   try {
     scrcpy.stop()

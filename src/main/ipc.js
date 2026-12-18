@@ -39,6 +39,12 @@ function shotDir() {
 }
 
 
+// 托盘当前设备同步回调，由 index.js 注入
+let onTrayCurrent = () => {}
+function setTrayCurrentHandler(fn) {
+  if (typeof fn === 'function') onTrayCurrent = fn
+}
+
 function register(win) {
   transfer.init((list) => {
     if (win && !win.isDestroyed()) win.webContents.send('xf:update', list)
@@ -810,6 +816,12 @@ function register(win) {
     return true
   })
 
+  // 托盘：渲染层切换设备后回写当前设备，供托盘菜单打勾
+  handle('tray:setCurrent', async (_e, serial) => {
+    onTrayCurrent(serial)
+    return true
+  })
+
   handle('file:saveText', async (_e, payload = {}) => {
     const res = await dialog.showSaveDialog(win, {
       title: '保存文件',
@@ -825,4 +837,4 @@ function register(win) {
   })
 }
 
-module.exports = { register }
+module.exports = { register, setTrayCurrentHandler }

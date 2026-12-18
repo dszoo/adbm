@@ -705,6 +705,7 @@ function onDevices(devices) {
   }
   if (!state.devices.length) {
     state.current = null
+    if (api.tray && api.tray.setCurrent) api.tray.setCurrent('')
     state.info = null
     showMainEmpty()
     return
@@ -720,6 +721,7 @@ function onDevices(devices) {
 async function selectDevice(serial) {
   if (!serial) {
     state.current = null
+    if (api.tray && api.tray.setCurrent) api.tray.setCurrent('')
     showMainEmpty()
     renderDevices()
     return
@@ -729,6 +731,8 @@ async function selectDevice(serial) {
   }
   const changed = state.current !== serial
   state.current = serial
+  // 同步给主进程，供系统托盘菜单给当前设备打勾
+  if (api.tray && api.tray.setCurrent) api.tray.setCurrent(serial).catch(() => {})
   renderDevices()
 
   $('#mainEmpty').classList.add('hidden')
@@ -7361,6 +7365,20 @@ function bindUI() {
 
   // 设备变化
   api.devices.onChanged(onDevices)
+
+  // 系统托盘命令：切换设备 / 打开设置
+  if (api.tray) {
+    api.tray.onSelectDevice((p) => {
+      const serial = p && p.serial
+      if (!serial) return
+      const d = deviceBySerial(serial)
+      if (d && d.state === 'device') selectDevice(serial)
+      else toast('该设备当前不在线', 'error')
+    })
+    api.tray.onOpenSettings(() => {
+      if (!utilOpen()) openSettings()
+    })
+  }
 
   bindMirror()
   bindTools()

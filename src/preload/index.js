@@ -265,6 +265,13 @@ contextBridge.exposeInMainWorld('api', {
     onNotify: (cb) => on('notify', cb)
   },
 
+  // 系统托盘：主进程发来命令；setCurrent 回写当前选中设备供菜单打勾
+  tray: {
+    setCurrent: (serial) => invoke('tray:setCurrent', serial),
+    onSelectDevice: (cb) => on('tray:selectDevice', cb),
+    onOpenSettings: (cb) => on('tray:openSettings', cb)
+  },
+
   app: {
     version: () => invoke('app:version'),
     checkUpdate: () => invoke('app:checkUpdate'),
