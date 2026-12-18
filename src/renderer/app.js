@@ -31,6 +31,10 @@ const state = {
   nameFill: { on: false, stop: false, total: 0, done: 0, cur: '' },
   appFilter: 'third',
   appQuery: '',
+  // 排序：key=字段，dir=1 升序 / -1 降序；三个列表各自独立
+  appSort: { key: 'name', dir: 1 },
+  fsSort: { key: 'name', dir: 1 },
+  lfSort: { key: 'name', dir: 1 },
   batch: { on: false, sel: new Set() },
   fs: {
     path: '/sdcard',
@@ -731,6 +735,8 @@ async function selectDevice(serial) {
   $('#devicePane').classList.remove('hidden')
 
   const d = deviceBySerial(serial) || { serial, model: serial, state: 'unknown' }
+  // 「转无线调试」只对 USB 连接有意义：已是无线连接时隐藏，避免无意义的入口
+  $('#actTcpip')?.classList.toggle('hidden', !!d.wireless)
   $('#dModel').textContent = d.model || serial
   $('#dSerial').textContent =
     (d.addr || serial) + (d.wireless ? ' · 无线' : ' · USB') + ' · ' + (STATE_TEXT[d.state] || d.state)
@@ -1765,13 +1771,66 @@ function bindIconErr(root) {
   })
 }
 
-function filteredApps() {  const q = state.appQuery.trim().toLowerCase()
-  return state.apps.filter((a) => {
+// ------------------------------------------------------------ 列表排序（应用 / 本机 / 手机共用）
+// state.*Sort = { key, dir }，dir=1 升序 / -1 降序；三处独立。
+function dateVal(s) {
+  const str = String(s || '')
+  const t = Date.parse(str)
+  return Number.isFinite(t) ? t : str
+}
+function cmpSortVal(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  return String(a ?? '').localeCompare(String(b ?? ''), 'zh-CN', { numeric: true, sensitivity: 'base' })
+}
+/** dirFirst=true 时目录恒置顶（文件列表），其余按 valOf 取值排序，值相同再按名字稳定排序 */
+function sortRows(rows, sort, valOf, dirFirst) {
+  const dir = sort.dir === -1 ? -1 : 1
+  const tie = (x) => String(x.pkg || x.name || '')
+  return rows.slice().sort((a, b) => {
+    if (dirFirst && !!a.dir !== !!b.dir) return a.dir ? -1 : 1
+    const c = cmpSortVal(valOf(a), valOf(b))
+    return c !== 0 ? c * dir : tie(a).localeCompare(tie(b), 'zh-CN', { numeric: true })
+  })
+}
+function appSortVal(a, key) {
+  if (key === 'date') return dateVal(a.installedAt)
+  if (key === 'pkg') return a.pkg
+  return nameOf(a.pkg) // 名称：已解析中文名优先，否则包名
+}
+function fileSortVal(e, key) {
+  if (key === 'date') return dateVal(e.mtime)
+  if (key === 'size') return e.dir ? 0 : Number(e.size) || 0
+  if (key === 'type') return fsKind(e.name, e.dir)
+  return e.name
+}
+/** 绑定一个排序控件：boxId 对应 HTML 里的 .sort-ctl，sortKey 是 state 上的排序状态，change 时回调重渲染 */
+function bindSortCtl(boxId, sortKey, onChange) {
+  const box = $('#' + boxId)
+  if (!box) return
+  const sel = box.querySelector('[data-role="key"]')
+  const dirBtn = box.querySelector('[data-role="dir"]')
+  const s = state[sortKey]
+  const paint = () => {
+    if (sel) sel.value = s.key
+    if (dirBtn) {
+      dirBtn.textContent = s.dir === -1 ? '↓' : '↑'
+      dirBtn.title = s.dir === -1 ? '当前降序，点击改为升序' : '当前升序，点击改为降序'
+    }
+  }
+  paint()
+  if (sel) sel.addEventListener('change', () => { s.key = sel.value; onChange() })
+  if (dirBtn) dirBtn.addEventListener('click', () => { s.dir = s.dir === -1 ? 1 : -1; paint(); onChange() })
+}
+
+function filteredApps() {
+  const q = state.appQuery.trim().toLowerCase()
+  const list = state.apps.filter((a) => {
     if (state.appFilter === 'third' && a.system) return false
     if (state.appFilter === 'system' && !a.system) return false
     if (q && !a.pkg.toLowerCase().includes(q) && !labelOf(a.pkg).toLowerCase().includes(q)) return false
     return true
   })
+  return sortRows(list, state.appSort, (a) => appSortVal(a, state.appSort.key), false)
 }
 
 function renderApps() {
@@ -2350,11 +2409,29 @@ function bindAsk() {
 
 // 自定义 MIME：本机列表里拖起来的行（不是系统文件，dataTransfer.files 是空的）
 const LF_MIME = 'application/x-adbtool-local'
+// 手机列表里拖起来的行 → 拖到本机栏下载
+const FS_MIME = 'application/x-adbtool-remote'
 
 function hasLocalDrag(e) {
   const dt = e && e.dataTransfer
   if (!dt) return false
   return Array.from(dt.types || []).includes(LF_MIME)
+}
+function hasRemoteDrag(e) {
+  const dt = e && e.dataTransfer
+  if (!dt) return false
+  return Array.from(dt.types || []).includes(FS_MIME)
+}
+function droppedRemoteItems(e) {
+  try {
+    const raw = e.dataTransfer.getData(FS_MIME)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    // xfPullFromDevice 期望原始 entry（含 path / name / dir / size）
+    return Array.isArray(arr) ? arr.filter((x) => x && x.path) : []
+  } catch {
+    return []
+  }
 }
 
 function droppedLocalPaths(e) {
@@ -2471,7 +2548,7 @@ function updateFsInfo() {
   const el = $('#fsSel')
   const n = state.fs.sel.size
   if (!n) {
-    el.textContent = '未选择'
+    el.textContent = '' // 未选中时不显示，避免常驻「未选择」占位
     el.style.color = ''
     return
   }
@@ -2483,8 +2560,9 @@ function updateFsInfo() {
 
 function renderFs() {
   const list = $('#fsList')
-  const { path: p, entries, loading } = state.fs
-  const shown = visibleFsEntries()
+  const { path: p, loading } = state.fs
+  // 目录恒置顶，其余按所选字段/方向排
+  const shown = sortRows(visibleFsEntries(), state.fsSort, (e) => fileSortVal(e, state.fsSort.key), true)
   $('#fsPath').value = p
   if (loading) {
     list.innerHTML = `<div class="fs-empty">正在读取 ${esc(p)} …</div>`
@@ -2505,7 +2583,7 @@ function renderFs() {
           .filter(Boolean)
           .join('\n')
         return (
-          `<div class="${cls}" data-name="${esc(e.name)}" title="${esc(tip)}">` +
+          `<div class="${cls}" draggable="true" data-name="${esc(e.name)}" title="${esc(tip)}\n（可拖到左侧本机栏下载）">` +
           `<span class="fs-ico ${kind}">${glyph}</span>` +
           `<span class="fs-name">${esc(e.name)}${e.dir ? '/' : ''}</span>` +
           `<span class="fs-size">${e.dir ? '—' : fmtSize(e.size)}</span>` +
@@ -2516,7 +2594,7 @@ function renderFs() {
       })
       .join('')
   }
-  $('#fsCount').textContent = `${shown.length} 项 · ${p}${state.fs.showHidden ? '' : '（隐藏项已折叠）'}`
+  $('#fsCount').textContent = `${shown.length} 项 · ${p}`
   // 常用目录标签跟随当前位置高亮（含子目录）
   $$('.fs-quick .chip[data-fs]').forEach((b) => {
     const t = b.dataset.fs
@@ -2610,19 +2688,21 @@ function lfSelPaths() {
 
 function renderLf() {
   const box = $('#lfList')
-  const { path: p, entries, loading } = state.lf
+  const { path: p, loading } = state.lf
   $('#lfPath').value = p || ''
   if (loading) {
     box.innerHTML = '<div class="fs-empty">读取中…</div>'
     $('#lfCount').textContent = '加载中'
     return
   }
+  const entries = state.lf.entries
+  const rows = sortRows(entries, state.lfSort, (e) => fileSortVal(e, state.lfSort.key), true)
   if (state.lf.error) {
     box.innerHTML = `<div class="fs-err">${esc(state.lf.error)}</div>`
-  } else if (!entries.length) {
+  } else if (!rows.length) {
     box.innerHTML = '<div class="fs-empty">空目录</div>'
   } else {
-    box.innerHTML = entries
+    box.innerHTML = rows
       .map((e) => {
         const kind = e.dir ? 'dir' : fsKind(e.name, false)
         const glyph = { dir: 'D', apk: 'A', img: 'P', zip: 'Z' }[kind] || 'F'
@@ -2644,7 +2724,7 @@ function renderLf() {
   $('#lfCount').textContent = `${n} 项`
   const selN = [...state.lf.sel].length
   const selEl = $('#lfSel')
-  selEl.textContent = selN ? `已选 ${selN} 个` : '未选择'
+  selEl.textContent = selN ? `已选 ${selN} 个` : '' // 未选中时不显示
   selEl.style.color = selN ? 'var(--accent2)' : ''
   lfQuickSync()
 }
@@ -3009,23 +3089,43 @@ function bindFs() {
   $('#fsUpload').addEventListener('click', () => requireOnline() && fsUpload())
 
   const list = $('#fsList')
-  list.addEventListener('click', (e) => {
-    const row = e.target.closest('.fs-row')
-    if (!row) return
-    const name = row.dataset.name
-    if (state.fs.sel.has(name)) state.fs.sel.delete(name)
-    else state.fs.sel.add(name)
-    row.classList.toggle('picked', state.fs.sel.has(name))
-    updateFsInfo()
-  })
-  list.addEventListener('dblclick', (e) => {
-    const row = e.target.closest('.fs-row')
-    if (!row) return
-    const ent = state.fs.entries.find((x) => x.name === row.dataset.name)
+  // 手机栏行现在也能拖到本机栏，加了 draggable，Chromium 会吞掉行上的 dblclick；
+  // 所以和本机栏一样在 click 里自己判定双击，原生 dblclick 保留兜底（两处都先清标记）。
+  let lastFsClick = { name: '', at: 0 }
+  const fsActivate = (ent) => {
     if (!ent) return
     if (ent.dir) fsLoad(ent.path)
     else if (/\.(png|jpe?g|gif|webp|bmp|txt|log|json|xml|md|csv)$/i.test(ent.name)) previewRemote(ent)
     else fsDownload([ent], { btn: false })
+  }
+  list.addEventListener('click', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return
+    const name = row.dataset.name
+    // 与本机栏一致：普通点击 = 单选（替换当前选择）；Ctrl/⌘ + 点击 = 加入/移出多选
+    if (e.ctrlKey || e.metaKey) {
+      if (state.fs.sel.has(name)) state.fs.sel.delete(name)
+      else state.fs.sel.add(name)
+    } else {
+      state.fs.sel.clear()
+      state.fs.sel.add(name)
+    }
+    // 同步所有行的选中态（Ctrl 取消某一项时可能还有其他选中项）
+    list.querySelectorAll('.fs-row').forEach((r) =>
+      r.classList.toggle('picked', state.fs.sel.has(r.dataset.name))
+    )
+    updateFsInfo()
+    const now = Date.now()
+    const isDouble = lastFsClick.name === name && now - lastFsClick.at < 400
+    lastFsClick = isDouble ? { name: '', at: 0 } : { name, at: now }
+    if (!isDouble) return
+    fsActivate(state.fs.entries.find((x) => x.name === name))
+  })
+  list.addEventListener('dblclick', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row) return
+    lastFsClick = { name: '', at: 0 }
+    fsActivate(state.fs.entries.find((x) => x.name === row.dataset.name))
   })
 
   // 右键菜单：文件/目录的常用操作
@@ -3331,6 +3431,76 @@ function bindFs() {
     const paths = pathsFromFileList(e.dataTransfer.files)
     if (!paths.length) return
     xfPushToDevice(paths, targetDir)
+  })
+
+  // 从手机栏把行拖出去（拖到左侧本机栏 = 下载到那个目录）
+  list.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('.fs-row')
+    if (!row || !e.dataTransfer) return
+    const ent = state.fs.entries.find((x) => x.name === row.dataset.name)
+    if (!ent) return
+    // 拖的是多选里的某一项 → 整批一起下载
+    const picked = state.fs.sel.has(ent.name) ? state.fs.entries.filter((x) => state.fs.sel.has(x.name)) : [ent]
+    e.dataTransfer.effectAllowed = 'copy'
+    e.dataTransfer.setData(FS_MIME, JSON.stringify(picked))
+    e.dataTransfer.setData('text/plain', picked.map((x) => x.name).join('\n'))
+    row.classList.add('dragging')
+  })
+  list.addEventListener('dragend', () => {
+    $$('#fsList .fs-row').forEach((el) => el.classList.remove('dragging'))
+    lfBox.classList.remove('drag-over')
+    $$('#lfList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+  })
+
+  // 反向：手机栏的行拖进本机栏 → 下载。落在某目录行 = 下载到那个子目录，空白处 = 当前本机目录
+  let lfDepth = 0
+  const lfDropDirOf = (target) => {
+    const row = target && target.closest ? target.closest('#lfList .fs-row') : null
+    if (row) {
+      const ent = state.lf.entries.find((x) => x.name === row.dataset.name)
+      if (ent && ent.dir) return lfJoin(state.lf.path, ent.name)
+    }
+    return state.lf.path
+  }
+  const lfMarkRow = (target) => {
+    const row = target && target.closest ? target.closest('#lfList .fs-row') : null
+    const ent = row ? state.lf.entries.find((x) => x.name === row.dataset.name) : null
+    $$('#lfList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    if (row && ent && ent.dir) row.classList.add('drop-on')
+  }
+  lfBox.addEventListener('dragenter', (e) => {
+    if (!hasRemoteDrag(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    lfDepth++
+    lfBox.classList.add('drag-over')
+  })
+  lfBox.addEventListener('dragover', (e) => {
+    if (!hasRemoteDrag(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    lfBox.classList.add('drag-over')
+    lfMarkRow(e.target)
+  })
+  lfBox.addEventListener('dragleave', (e) => {
+    if (!hasRemoteDrag(e)) return
+    lfDepth = Math.max(0, lfDepth - 1)
+    if (!lfDepth) {
+      lfBox.classList.remove('drag-over')
+      $$('#lfList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    }
+  })
+  lfBox.addEventListener('drop', (e) => {
+    if (!hasRemoteDrag(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    lfDepth = 0
+    lfBox.classList.remove('drag-over')
+    $$('#lfList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    const items = droppedRemoteItems(e)
+    if (!items.length) return
+    xfPullFromDevice(items, lfDropDirOf(e.target))
   })
 }
 
@@ -7089,6 +7259,10 @@ function bindUI() {
   // 拖拽 APK 安装 + 应用详情抽屉
   bindFileDrop()
   bindFs()
+  // 列表排序控件：应用 / 本机文件 / 手机文件
+  bindSortCtl('appSort', 'appSort', () => renderApps())
+  bindSortCtl('lfSort', 'lfSort', () => renderLf())
+  bindSortCtl('fsSort', 'fsSort', () => renderFs())
   bindAsk()
   bindPerf()
   $('#drawerClose').addEventListener('click', closeDrawer)

@@ -174,7 +174,7 @@
                     <button class="btn ghost" data-act="reload">刷新信息</button>
                     <button class="btn ghost" data-act="reboot">重启手机</button>
                     <button class="btn ghost" data-act="reboot-recovery">进 Recovery</button>
-                    <button class="btn ghost" data-act="tcpip">转无线调试</button>
+                    <button class="btn ghost" id="actTcpip" data-act="tcpip">转无线调试</button>
                     <button class="btn ghost" data-act="openapps">管理应用</button>
                   </div>
                   <div class="panel-title mt">设备端信息</div>
@@ -200,6 +200,14 @@
               <div class="list-head">
                 <span id="appCount">—</span>
                 <span class="dim" id="appTick"></span>
+                <div class="sort-ctl" id="appSort">
+                  <select class="sort-sel" data-role="key" title="排序字段" aria-label="应用排序字段">
+                    <option value="name">名称</option>
+                    <option value="date">安装日期</option>
+                    <option value="pkg">包名</option>
+                  </select>
+                  <button type="button" class="btn icon sm sort-dir" data-role="dir" title="升序/降序">↑</button>
+                </div>
               </div>
               <div class="batch-bar hidden" id="batchBar">
                 <span class="batch-info" id="batchInfo">已选 0 个</span>
@@ -240,7 +248,16 @@
                   </div>
                   <div class="list-head slim">
                     <span id="lfCount">—</span>
-                    <span class="dim" id="lfSel">未选择</span>
+                    <span class="dim" id="lfSel"></span>
+                    <div class="sort-ctl" id="lfSort">
+                      <select class="sort-sel" data-role="key" title="排序字段" aria-label="本机文件排序字段">
+                        <option value="name">名称</option>
+                        <option value="date">日期</option>
+                        <option value="size">大小</option>
+                        <option value="type">类型</option>
+                      </select>
+                      <button type="button" class="btn icon sm sort-dir" data-role="dir" title="升序/降序">↑</button>
+                    </div>
                   </div>
                   <div id="lfList" class="fs-list">
                     <div class="empty-mini">读取本机目录…</div>
@@ -281,14 +298,25 @@
                   </div>
                   <div class="list-head slim">
                     <span id="fsCount">—</span>
-                    <span class="dim" id="fsSel">未选择</span>
-                    <label class="mini-toggle" title="以 . 开头的隐藏文件/目录">
+                    <span class="dim" id="fsSel"></span>
+                    <label class="mini-toggle fs-hidden-toggle" title="以 . 开头的隐藏文件/目录">
                       <input type="checkbox" id="fsHidden" /><span>隐藏项</span>
                     </label>
-                    <span class="dim" id="fsTip">双击进入 · 右键管理 · 可从左侧拖入文件</span>
+                    <div class="sort-ctl" id="fsSort">
+                      <select class="sort-sel" data-role="key" title="排序字段" aria-label="手机文件排序字段">
+                        <option value="name">名称</option>
+                        <option value="date">日期</option>
+                        <option value="size">大小</option>
+                        <option value="type">类型</option>
+                      </select>
+                      <button type="button" class="btn icon sm sort-dir" data-role="dir" title="升序/降序">↑</button>
+                    </div>
                   </div>
                   <div id="fsList" class="fs-list">
                     <div class="empty-mini">选择设备后加载…</div>
+                  </div>
+                  <div class="fs-col-foot fs-tip-foot">
+                    <span class="dim" id="fsTip">双击进入 · 右键管理 · 与左侧文件夹互相拖入</span>
                   </div>
                 </div>
               </div>
