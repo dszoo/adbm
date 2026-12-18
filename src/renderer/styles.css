@@ -1962,6 +1962,16 @@ body.file-drop-active .app-shell {
   background: rgba(76, 141, 255, 0.14);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+/* 删除进行中的行：灰化 + 不可选/不可拖/不响应指针 */
+.fs-row.deleting {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+  filter: grayscale(0.6);
+}
+.fs-row.deleting .fs-name {
+  text-decoration: line-through;
+}
 .fs-ico {
   width: 16px;
   height: 16px;
@@ -3369,6 +3379,47 @@ body.file-drop-active .app-shell {
 .sc-progress.err .sc-bar > i {
   background: #ff5f57;
 }
+/* 新版更新说明（release body 的 markdown 子集渲染） */
+.set-update-notes {
+  margin-top: 12px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text);
+}
+.set-update-notes .rn-title {
+  font-weight: 600;
+  color: var(--accent2, var(--accent));
+  margin-bottom: 6px;
+}
+.set-update-notes .rn-h {
+  font-weight: 600;
+  color: var(--text);
+  margin: 9px 0 3px;
+}
+.set-update-notes .rn-ul {
+  margin: 3px 0;
+  padding-left: 20px;
+}
+.rn-ul li {
+  margin: 2px 0;
+}
+.set-update-notes .rn-p {
+  margin: 4px 0;
+  color: var(--muted, #93a1b8);
+}
+.set-update-notes code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  background: rgba(255, 255, 255, 0.07);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
 /* ---------- SDK 组件抽屉（自建 sdkmanager） ---------- */
 .sdk-top {
   display: flex;
@@ -3762,4 +3813,102 @@ body.file-drop-active .app-shell {
   .aavd-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* ---------- 全局快捷键设置 ---------- */
+.hk-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+}
+.hk-rows.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.hk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hk-label {
+  font-size: 12px;
+  color: #c7d2e2;
+}
+.hk-input {
+  min-width: 150px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  text-align: center;
+}
+.hk-input.recording {
+  border-color: var(--accent, #4c8dff);
+  color: var(--accent, #4c8dff);
+  box-shadow: 0 0 0 1px var(--accent, #4c8dff);
+}
+
+/* ---------- 终端页自定义命令栏 ---------- */
+.cm-bar {
+  margin-top: 4px;
+}
+.cm-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.cm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.cm-scope {
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #9fb4d0;
+}
+.cm-edit-row {
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.cm-edit-row .tool-row {
+  margin-bottom: 6px;
+}
+.cm-edit-row .tool-row:last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- 端口转发面板 ---------- */
+.pf-list {
+  margin-top: 6px;
+  max-height: 160px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+}
+.pf-lr {
+  font-size: 11px;
+  color: #c7d2e2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.danger-text {
+  color: #ff8f8f !important;
 }

@@ -16,25 +16,27 @@ echo ==============================================================
 echo    ADB 手机管家  -  开发菜单
 echo    目录: %CD%
 echo ==============================================================
-echo    [1] 启动开发版（直接跑源码，不打包）
-echo    [2] 跑真机自检并截图（需要手机连着，约 1.5 分钟）
-echo    [3] 打包便携版 exe（单文件绿色版，约 15-20 分钟）
-echo    [4] 打包安装版 exe（NSIS 安装包，约 15-20 分钟）
-echo    [5] 只验证安装链路  node scripts\test-install.js
-echo    [6] 只验证文件管理  node scripts\test-fs.js
-echo    [7] 打开项目目录
+echo    [1] 启动开发版（热重载：改源码自动刷新/重启）
+echo    [2] 启动开发版（不热重载：改源码需手动重启）
+echo    [3] 跑真机自检并截图（需要手机连着，约 1.5 分钟）
+echo    [4] 打包便携版 exe（单文件绿色版，约 15-20 分钟）
+echo    [5] 打包安装版 exe（NSIS 安装包，约 15-20 分钟）
+echo    [6] 只验证安装链路  node scripts\test-install.js
+echo    [7] 只验证文件管理  node scripts\test-fs.js
+echo    [8] 打开项目目录
 echo    [0] 退出
 echo ==============================================================
 set /p choice=请输入编号并回车: 
 
 :dispatch
 if "%choice%"=="1" goto dev
-if "%choice%"=="2" goto smoke
-if "%choice%"=="3" goto pack_portable
-if "%choice%"=="4" goto pack_nsis
-if "%choice%"=="5" goto test_install
-if "%choice%"=="6" goto test_fs
-if "%choice%"=="7" goto opendir
+if "%choice%"=="2" goto dev_noreload
+if "%choice%"=="3" goto smoke
+if "%choice%"=="4" goto pack_portable
+if "%choice%"=="5" goto pack_nsis
+if "%choice%"=="6" goto test_install
+if "%choice%"=="7" goto test_fs
+if "%choice%"=="8" goto opendir
 if "%choice%"=="0" exit /b 0
 goto menu
 
@@ -65,9 +67,24 @@ exit /b 0
 call :ensure_deps
 if errorlevel 1 goto menu
 echo.
-echo 启动中...（关掉程序窗口即退出）
+echo 启动中...（关闭窗口隐藏到托盘，托盘菜单退出）
+echo 热重载已开启：改 renderer 自动刷新窗口，改 main/preload 自动重启
+set "ADBTOOL_NORELOAD="
 set "ADBTOOL_SMOKE="
 call npx electron .
+echo.
+pause
+goto menu
+
+:dev_noreload
+call :ensure_deps
+if errorlevel 1 goto menu
+echo.
+echo 启动中...（不热重载，改源码后需手动重启才生效）
+set "ADBTOOL_NORELOAD=1"
+set "ADBTOOL_SMOKE="
+call npx electron .
+set "ADBTOOL_NORELOAD="
 echo.
 pause
 goto menu

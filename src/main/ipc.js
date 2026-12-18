@@ -13,6 +13,7 @@ const sdk = require('./sdk')
 const scrcpy = require('./scrcpy')
 const scrcpyWin = require('./scrcpyWin')
 const update = require('./update')
+const globalHotkey = require('./globalHotkey')
 
 function ok(data) {
   return { ok: true, data }
@@ -43,6 +44,12 @@ function shotDir() {
 let onTrayCurrent = () => {}
 function setTrayCurrentHandler(fn) {
   if (typeof fn === 'function') onTrayCurrent = fn
+}
+
+// 托盘启用/禁用回调，由 index.js 注入（负责创建/销毁托盘与关闭行为）
+let onTrayEnabled = () => {}
+function setTrayEnabledHandler(fn) {
+  if (typeof fn === 'function') onTrayEnabled = fn
 }
 
 function register(win) {
@@ -101,6 +108,50 @@ function register(win) {
     await adb.restartServer()
     const v = await adb.version()
     return v
+  })
+
+  // ---------------------------------------------------------- 全局快捷键
+  handle('hotkey:defs', async () => ({
+    enabled: globalHotkey.enabled(),
+    bindings: globalHotkey.bindings(),
+    defs: globalHotkey.definitions()
+  }))
+  handle('hotkey:setEnabled', async (_e, enabled) => {
+    store.setSetting('hotkeysEnabled', !!enabled)
+    return globalHotkey.apply()
+  })
+  handle('hotkey:setBinding', async (_e, action, accelerator) => {
+    const defs = globalHotkey.definitions().map((d) => d.key)
+    if (!defs.includes(action)) throw new Error('未知的快捷键动作：' + action)
+    const acc = String(accelerator || '').trim()
+    if (!acc) throw new Error('快捷键不能为空')
+    const all = { ...globalHotkey.bindings(), [action]: acc }
+    store.setSetting('hotkeys', all)
+    const r = globalHotkey.apply()
+    // 把占用冲突回给渲染层（哪个动作没注册成功）
+    return { ...r, action }
+  })
+  handle('hotkey:reset', async () => {
+    store.setSetting('hotkeys', {})
+    return globalHotkey.apply()
+  })
+
+  // ---------------------------------------------------------- 自定义快捷命令（终端页）
+  handle('cmd:list', async () => store.get().settings.customCmds || [])
+  handle('cmd:save', async (_e, list) => {
+    if (!Array.isArray(list)) throw new Error('命令列表格式错误')
+    const clean = list
+      .filter((x) => x && typeof x === 'object')
+      .slice(0, 100)
+      .map((x) => ({
+        id: String(x.id || Date.now() + Math.random()),
+        name: String(x.name || '').slice(0, 60),
+        cmd: String(x.cmd || '').slice(0, 2000),
+        scope: x.scope === 'adb' ? 'adb' : 'shell' // shell=设备 shell；adb=本机 adb 命令
+      }))
+      .filter((x) => x.name && x.cmd)
+    store.setSetting('customCmds', clean)
+    return clean
   })
 
   handle('adb:version', async () => adb.version())
@@ -554,6 +605,26 @@ function register(win) {
   // ---------------------------------------------------------- 终端
   handle('term:exec', async (_e, serial, cmd) => adb.execShell(serial, cmd))
 
+  // 自定义快捷命令执行：scope=shell 走设备 shell，scope=adb 走本机 adb。
+  // 占位符在渲染层已替换；这里对 adb 命令按空白拆参（不支持 shell 管道，避免注入）。
+  handle('cmd:exec', async (_e, serial, scope, cmd) => {
+    const text = String(cmd || '').trim()
+    if (!text) throw new Error('命令为空')
+    if (scope === 'adb') {
+      const args = text.split(/\s+/).filter(Boolean)
+      if (args[0] === 'adb') args.shift()
+      const r = await adb.run(args, { timeout: 60000 })
+      return { ok: r.ok, out: (r.stdout || '') + (r.stderr || ''), code: r.code }
+    }
+    return adb.execShell(serial, text)
+  })
+
+  // ---------------------------------------------------------- 端口转发（forward / reverse）
+  handle('port:list', async (_e, serial, kind) => adb.portList(serial, kind))
+  handle('port:change', async (_e, serial, kind, action, local, remote) =>
+    adb.portChange(serial, kind, action, local, remote)
+  )
+
   // ---------------------------------------------------------- 投屏（截图流 + 输入注入）
   handle('mirror:size', async (_e, serial) => adb.screenSize(serial))
 
@@ -822,6 +893,14 @@ function register(win) {
     return true
   })
 
+  // 托盘开关：持久化设置 + 主进程即时应用（创建/销毁托盘、切换关闭行为）
+  handle('tray:setEnabled', async (_e, enabled) => {
+    const v = !!enabled
+    store.setSetting('trayEnabled', v)
+    onTrayEnabled(v)
+    return true
+  })
+
   handle('file:saveText', async (_e, payload = {}) => {
     const res = await dialog.showSaveDialog(win, {
       title: '保存文件',
@@ -837,4 +916,4 @@ function register(win) {
   })
 }
 
-module.exports = { register, setTrayCurrentHandler }
+module.exports = { register, setTrayCurrentHandler, setTrayEnabledHandler }

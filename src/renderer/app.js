@@ -40,6 +40,8 @@ const state = {
     path: '/sdcard',
     entries: [],
     sel: new Set(),
+    anchor: '', // Shift 连续多选的锚点（普通/Ctrl 点击时更新）
+    deleting: new Set(), // 删除进行中的条目名：UI 禁用、不可再选/拖/重复删
     loading: false,
     error: '',
     serial: '',
@@ -47,15 +49,16 @@ const state = {
     showHidden: false
   },
   saved: [],
-  lf: { path: '', entries: [], sel: new Set(), loading: false, error: '' },
+  lf: { path: '', entries: [], sel: new Set(), anchor: '', deleting: new Set(), loading: false, error: '' },
   lfPlaces: null, // 本机常用位置（下载/桌面/文档/图片/音乐/视频/主目录），首次用到时取一次
   xf: [],
   latency: {},
   retry: {},
+  customCmds: [], // 终端页自定义快捷命令
   settings: {},
   shots: [],
   // 检查更新 / 应用内下载：跨多次打开设置面板保留状态
-  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: RELEASE_URL, mode: 'setup', inAppDir: false },
+  update: { phase: 'idle', latest: '', current: '', path: '', name: '', got: 0, total: 0, pct: 0, error: '', hasUpdate: false, url: RELEASE_URL, mode: 'setup', inAppDir: false, notes: '' },
   // SDK 组件抽屉：清单、筛选、正在装的包、最后一次进度
   sdk: { rows: [], families: [], sdk: '', filter: 'all', preview: false, accept: false, busy: '', prog: null },
   perf: {
@@ -874,6 +877,28 @@ function openSettings() {
           <option value="5000" ${Number(s.perfInterval) === 5000 ? 'selected' : ''}>5 秒</option>
         </select>
       </div>
+      <label class="set-row">
+        <div>
+          <div class="set-name">启用系统托盘</div>
+          <div class="set-desc">开启时点关闭按钮会缩到托盘（右键可切换设备 / 显示窗口 / 设置 / 退出）；关闭时点关闭按钮直接退出程序。立即生效。</div>
+        </div>
+        <input type="checkbox" id="setTrayEnabled" ${s.trayEnabled !== false ? 'checked' : ''} />
+      </label>
+    </div>
+    <div class="drawer-sec">
+      <div class="drawer-sec-title">全局快捷键</div>
+      <label class="set-row">
+        <div>
+          <div class="set-name">启用全局快捷键</div>
+          <div class="set-desc">窗口缩到托盘、没有焦点时也能触发。点输入框后直接按下组合键即可录制（至少带一个 Ctrl/Alt/Shift）</div>
+        </div>
+        <input type="checkbox" id="setHotkeysEnabled" ${s.hotkeysEnabled !== false ? 'checked' : ''} />
+      </label>
+      <div id="hotkeyRows" class="hk-rows"></div>
+      <div class="set-acts" style="padding:2px 0 4px">
+        <button class="btn ghost tiny" id="setHotkeyReset">恢复默认按键</button>
+        <span class="dim" id="hotkeyHint" style="font-size:11px"></span>
+      </div>
     </div>
     <div class="drawer-sec">
       <div class="drawer-sec-title">adb</div>
@@ -916,6 +941,7 @@ function openSettings() {
           <button class="btn icon sm hidden" id="setOpenRelease" title="打开发布页" aria-label="打开发布页">↗</button>
         </div>
       </div>
+      <div id="setUpdateNotes" class="set-update-notes hidden"></div>
       <div id="setUpdateProg" class="sc-progress hidden"><div class="sc-bar"><i></i></div><div class="sc-ptext"></div></div>
     </div>`
   openUtil('设置', '只影响本机，随时可改', body, '<button class="btn ghost" id="utilFootClose">关闭</button>')
@@ -973,6 +999,7 @@ function openSettings() {
     state.update.current = d.current || ''
     state.update.url = d.url || RELEASE_URL
     state.update.mode = portable ? 'portable' : 'setup'
+    state.update.notes = d.notes || ''
     if (d.hasUpdate) {
       if (state.update.phase !== 'done') state.update.phase = 'ready'
       const date = d.publishedAt ? new Date(d.publishedAt).toLocaleDateString('zh-CN') : ''
@@ -1068,6 +1095,22 @@ function openSettings() {
     setSetting('autoReconnect', e.target.checked)
     $('#autoReconnect').checked = e.target.checked
   })
+  // 托盘开关：持久化 + 让主进程即时创建/销毁托盘图标、切换关闭按钮行为
+  $('#setTrayEnabled').addEventListener('change', async (e) => {
+    const v = !!e.target.checked
+    state.settings.trayEnabled = v
+    const r = await api.tray.setEnabled(v)
+    if (!r.ok) {
+      e.target.checked = !v
+      state.settings.trayEnabled = !v
+      return toast('设置托盘失败：' + r.error, 'error')
+    }
+    toast(v ? '已启用系统托盘：关闭窗口会缩到托盘' : '已关闭系统托盘：关闭窗口将直接退出', 'success')
+  })
+
+  // 全局快捷键：异步拉定义与当前绑定，渲染成可录制的输入框
+  renderHotkeySettings()
+
   const saveUploadDir = async () => {
     const input = $('#setUploadDir')
     const raw = String(input.value || '').trim()
@@ -1116,15 +1159,190 @@ function openSettings() {
   })
   $('#setCfgReset').addEventListener('click', () => {
     if (!confirm('恢复默认设置？不会删除已保存的设备和连接历史。')) return
-    ;['autoReconnect', 'defaultAppFilter', 'perfInterval', 'shotDir', 'uploadDir'].forEach((k) => {
-      const def = { autoReconnect: true, defaultAppFilter: 'third', perfInterval: 2000, shotDir: '', uploadDir: '' }[k]
+    ;['autoReconnect', 'defaultAppFilter', 'perfInterval', 'shotDir', 'uploadDir', 'customCmds'].forEach((k) => {
+      const def = {
+        autoReconnect: true,
+        defaultAppFilter: 'third',
+        perfInterval: 2000,
+        shotDir: '',
+        uploadDir: '',
+        customCmds: []
+      }[k]
       setSetting(k, def)
     })
     state.appFilter = 'third'
     state.perf.interval = 2000
     $('#autoReconnect').checked = true
+    // 托盘默认开启，且要真正重建图标/切换关闭行为
+    state.settings.trayEnabled = true
+    if ($('#setTrayEnabled')) $('#setTrayEnabled').checked = true
+    if (api.tray && api.tray.setEnabled) api.tray.setEnabled(true)
+    // 全局快捷键也恢复默认并重新注册
+    state.settings.hotkeysEnabled = true
+    if ($('#setHotkeysEnabled')) $('#setHotkeysEnabled').checked = true
+    if (api.hotkey) {
+      api.hotkey.setEnabled(true)
+      api.hotkey.reset()
+    }
     toast('已恢复默认设置，重新打开设置可确认')
   })
+}
+
+// ------------------------------------------------------------ 全局快捷键设置
+// Electron accelerator 显示成人类可读文本
+function hkPretty(acc) {
+  return String(acc || '')
+    .replace(/CommandOrControl/g, navigator.platform && /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl')
+    .replace(/\+/g, ' + ')
+}
+
+// 从一个 keydown 事件生成 Electron accelerator 字符串；返回 '' 表示只是按了修饰键
+function hkFromEvent(e) {
+  const parts = []
+  if (e.ctrlKey || e.metaKey) parts.push('CommandOrControl')
+  if (e.altKey) parts.push('Alt')
+  if (e.shiftKey) parts.push('Shift')
+  let key = e.key
+  // 只按了修饰键时不提交
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return ''
+  const map = { ' ': 'Space', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Escape: 'Esc' }
+  key = map[key] || key
+  if (key.length === 1) key = key.toUpperCase()
+  parts.push(key)
+  return parts.join('+')
+}
+
+async function renderHotkeySettings() {
+  const box = $('#hotkeyRows')
+  if (!box || !api.hotkey) return
+  let info
+  try {
+    info = await api.hotkey.defs()
+  } catch {
+    return
+  }
+  if (!box.isConnected) return // 抽屉可能已被关掉
+  const enabled = $('#setHotkeysEnabled') ? $('#setHotkeysEnabled').checked : info.enabled
+  const defs = info.defs || []
+  const binds = info.bindings || {}
+  box.innerHTML = defs
+    .map(
+      (d) => `<div class="hk-row">
+        <span class="hk-label">${esc(d.label)}</span>
+        <button type="button" class="btn ghost tiny hk-input" data-action="${esc(d.key)}" title="点击后按下组合键录制">${esc(hkPretty(binds[d.key] || d.def))}</button>
+      </div>`
+    )
+    .join('')
+  box.classList.toggle('disabled', !enabled)
+  const hint = $('#hotkeyHint')
+  if (hint) hint.textContent = info.conflicts ? '' : ''
+  Array.from(box.querySelectorAll('.hk-input')).forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.dataset.action
+      const old = btn.textContent
+      btn.classList.add('recording')
+      btn.textContent = '请按下组合键…'
+      const onKey = async (e) => {
+        if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+          cleanup()
+          btn.textContent = old
+          return
+        }
+        const acc = hkFromEvent(e)
+        if (!acc) return // 只是修饰键，继续等
+        e.preventDefault()
+        cleanup()
+        try {
+          const r = await api.hotkey.setBinding(action, acc)
+          btn.textContent = hkPretty(acc)
+          if (r && r.conflicts && r.conflicts.length) toast('这个组合键可能被其它程序占用，未能生效', 'error')
+          else toast('快捷键已更新：' + hkPretty(acc), 'success')
+        } catch (err) {
+          btn.textContent = old
+          toast('设置快捷键失败：' + (err.message || err), 'error')
+        }
+      }
+      const cleanup = () => {
+        document.removeEventListener('keydown', onKey, true)
+        btn.classList.remove('recording')
+      }
+      // 捕获阶段监听，先于应用内快捷键处理
+      document.addEventListener('keydown', onKey, true)
+    })
+  })
+  const reset = $('#setHotkeyReset')
+  if (reset && !reset._hkBound) {
+    reset._hkBound = true
+    reset.addEventListener('click', async () => {
+      try {
+        await api.hotkey.reset()
+        await renderHotkeySettings()
+        toast('快捷键已恢复默认', 'success')
+      } catch (e) {
+        toast('恢复失败：' + (e.message || e), 'error')
+      }
+    })
+  }
+  const enable = $('#setHotkeysEnabled')
+  if (enable && !enable._hkBound) {
+    enable._hkBound = true
+    enable.addEventListener('change', async (e) => {
+      const v = !!e.target.checked
+      state.settings.hotkeysEnabled = v
+      try {
+        await api.hotkey.setEnabled(v)
+        box.classList.toggle('disabled', !v)
+        toast(v ? '全局快捷键已启用' : '全局快捷键已关闭', 'success')
+      } catch (err) {
+        e.target.checked = !v
+        state.settings.hotkeysEnabled = !v
+        toast('设置失败：' + (err.message || err), 'error')
+      }
+    })
+  }
+}
+
+// 把 GitHub release body（markdown 子集）安全地渲染成 HTML：先转义再识别少量标记
+function renderReleaseNotes(md) {
+  const inline = (s) =>
+    s
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>')
+  const out = []
+  let list = false
+  const closeList = () => {
+    if (list) {
+      out.push('</ul>')
+      list = false
+    }
+  }
+  for (const raw of String(md || '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) {
+      closeList()
+      continue
+    }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line)
+    if (h) {
+      closeList()
+      out.push(`<div class="rn-h">${inline(esc(h[2]))}</div>`)
+      continue
+    }
+    const li = /^[-*+]\s+(.*)$/.exec(line)
+    if (li) {
+      if (!list) {
+        out.push('<ul class="rn-ul">')
+        list = true
+      }
+      out.push(`<li>${inline(esc(li[1]))}</li>`)
+      continue
+    }
+    closeList()
+    out.push(`<div class="rn-p">${inline(esc(line))}</div>`)
+  }
+  closeList()
+  return out.join('')
 }
 
 // 设置「关于」里的更新状态渲染：设置抽屉没打开时直接返回，状态留在 state.update
@@ -1180,6 +1398,16 @@ function updRender() {
     msg.innerHTML = portable
       ? `正在下载新版 <b>v${esc(u.latest || '')}</b> 便携版，完成后替换当前程序即可`
       : `正在下载新版 <b>v${esc(u.latest || '')}</b>，完成后可直接安装`
+  }
+  // 有新版本时把 release 更新说明渲染出来（下载过程中也保留，方便边下边看）
+  const notesBox = $('#setUpdateNotes')
+  if (notesBox) {
+    const show = !!u.hasUpdate && !!u.notes
+    notesBox.classList.toggle('hidden', !show)
+    if (show) {
+      notesBox.innerHTML =
+        `<div class="rn-title">v${esc(u.latest || '')} 更新说明</div>` + renderReleaseNotes(u.notes)
+    }
   }
 }
 
@@ -1796,6 +2024,25 @@ function sortRows(rows, sort, valOf, dirFirst) {
     return c !== 0 ? c * dir : tie(a).localeCompare(tie(b), 'zh-CN', { numeric: true })
   })
 }
+/**
+ * Shift 范围多选：按「当前显示顺序」选中 anchor..current 之间的所有行（含两端）。
+ * orderedNames 来自当前 DOM 行的 data-name 顺序，天然与排序/隐藏过滤后的显示一致。
+ * sel 会被清空后重填；若 anchor 已不在可见行里则退化为只选当前项。
+ */
+function applyShiftRange(sel, orderedNames, anchorName, currentName) {
+  const a = anchorName ? orderedNames.indexOf(anchorName) : -1
+  const b = orderedNames.indexOf(currentName)
+  sel.clear()
+  if (a < 0 || b < 0) {
+    sel.add(currentName)
+    return false
+  }
+  const lo = Math.min(a, b)
+  const hi = Math.max(a, b)
+  for (let i = lo; i <= hi; i++) sel.add(orderedNames[i])
+  return true
+}
+
 function appSortVal(a, key) {
   if (key === 'date') return dateVal(a.installedAt)
   if (key === 'pkg') return a.pkg
@@ -2582,12 +2829,13 @@ function renderFs() {
       .map((e) => {
         const kind = fsKind(e.name, e.dir)
         const glyph = { dir: 'D', apk: 'A', img: 'P', zip: 'Z' }[kind] || 'F'
-        const cls = `fs-row compact${e.dir ? ' is-dir' : ''}${state.fs.sel.has(e.name) ? ' picked' : ''}`
+        const del = state.fs.deleting.has(e.name)
+        const cls = `fs-row compact${e.dir ? ' is-dir' : ''}${state.fs.sel.has(e.name) ? ' picked' : ''}${del ? ' deleting' : ''}`
         const tip = [e.name + (e.link ? ' → ' + e.link : ''), e.mode, e.owner && '属主 ' + e.owner]
           .filter(Boolean)
           .join('\n')
         return (
-          `<div class="${cls}" draggable="true" data-name="${esc(e.name)}" title="${esc(tip)}\n（可拖到左侧本机栏下载）">` +
+          `<div class="${cls}" ${del ? '' : 'draggable="true"'} data-name="${esc(e.name)}" title="${esc(tip)}\n（可拖到左侧本机栏下载）">` +
           `<span class="fs-ico ${kind}">${glyph}</span>` +
           `<span class="fs-name">${esc(e.name)}${e.dir ? '/' : ''}</span>` +
           `<span class="fs-size">${e.dir ? '—' : fmtSize(e.size)}</span>` +
@@ -2613,6 +2861,8 @@ async function fsLoad(p, opts = {}) {
   const keepSel = opts.keepSel ? new Set(state.fs.sel) : null
   state.fs.path = target
   state.fs.sel.clear()
+  state.fs.anchor = ''
+  state.fs.deleting.clear()
   state.fs.error = ''
   if (!state.current) {
     state.fs.entries = []
@@ -2710,9 +2960,10 @@ function renderLf() {
       .map((e) => {
         const kind = e.dir ? 'dir' : fsKind(e.name, false)
         const glyph = { dir: 'D', apk: 'A', img: 'P', zip: 'Z' }[kind] || 'F'
-        const cls = `fs-row lf-row${e.dir ? ' is-dir' : ''}${state.lf.sel.has(e.name) ? ' picked' : ''}`
+        const del = state.lf.deleting.has(e.name)
+        const cls = `fs-row lf-row${e.dir ? ' is-dir' : ''}${state.lf.sel.has(e.name) ? ' picked' : ''}${del ? ' deleting' : ''}`
         return (
-          `<div class="${cls}" draggable="true" data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(
+          `<div class="${cls}" ${del ? '' : 'draggable="true"'} data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(
             e.mtime || ''
           )}\n（可拖到右侧手机栏上传）">` +
           `<span class="fs-ico ${kind}">${glyph}</span>` +
@@ -2764,7 +3015,11 @@ function lfQuickSync() {
 async function lfLoad(dir) {
   state.lf.loading = true
   state.lf.error = ''
-  if (dir != null) state.lf.sel.clear()
+  if (dir != null) {
+    state.lf.sel.clear()
+    state.lf.anchor = ''
+    state.lf.deleting.clear()
+  }
   if (dir) state.lf.path = dir
   renderLf()
   const r = await api.lf.list(state.lf.path || undefined)
@@ -2890,18 +3145,28 @@ async function xfPullFromDevice(items, localDir) {
 
 /** 本机栏：删掉选中的文件（目录不在此处删），走系统回收站 */
 async function lfDeleteSel() {
+  if (state.lf.deleting.size) return // 删除进行中，忽略重复触发
   const items = state.lf.entries.filter((e) => state.lf.sel.has(e.name) && !e.dir)
   if (!items.length) return toast('这里只删文件；目录请到资源管理器处理', 'error')
   const names = items.slice(0, 5).map((e) => e.name).join('、') + (items.length > 5 ? ' 等' : '')
   if (!confirm(`把这 ${items.length} 个文件移到回收站？\n${names}`)) return
-  const r = await api.lf.remove(items.map((e) => lfJoin(state.lf.path, e.name)))
-  if (!r.ok) return toast('删除失败：' + r.error, 'error')
-  const bad = (r.data || []).filter((x) => !x.ok)
-  toast(
-    `已移入回收站：${(r.data || []).length - bad.length} / ${(r.data || []).length}` +
-      (bad.length ? '\n✘ ' + bad.map((x) => baseName(x.path) + '：' + (x.message || '')).join('；') : ''),
-    bad.length ? 'error' : 'success'
-  )
+  // 确认后立刻把这些行标记为「删除中」：灰化、不可选/不可拖，防止重复操作
+  items.forEach((e) => state.lf.deleting.add(e.name))
+  renderLf()
+  try {
+    const r = await api.lf.remove(items.map((e) => lfJoin(state.lf.path, e.name)))
+    if (!r.ok) return toast('删除失败：' + r.error, 'error')
+    const bad = (r.data || []).filter((x) => !x.ok)
+    toast(
+      `已移入回收站：${(r.data || []).length - bad.length} / ${(r.data || []).length}` +
+        (bad.length ? '\n✘ ' + bad.map((x) => baseName(x.path) + '：' + (x.message || '')).join('；') : ''),
+      bad.length ? 'error' : 'success'
+    )
+  } finally {
+    // 无论成功失败都解除禁用；成功路径由 lfLoad 重新渲染，失败路径重绘恢复可选
+    state.lf.deleting.clear()
+    renderLf()
+  }
   lfLoad(state.lf.path)
 }
 
@@ -3035,21 +3300,31 @@ async function fsRenameSel() {
 }
 
 async function fsDeleteSel() {
+  if (state.fs.deleting.size) return // 删除进行中，忽略重复触发
   const items = fsSelItems()
   if (!items.length) return toast('先点选要删除的项目', 'error')
   const names = items.slice(0, 5).map((e) => e.name).join('、') + (items.length > 5 ? ' 等' : '')
   if (!confirm(`确定删除这 ${items.length} 个项目？\n${names}\n\n删除后无法恢复。`)) return
+  // 确认后立刻把这些行标记为「删除中」：灰化、不可选/不可拖，防止重复操作
+  items.forEach((e) => state.fs.deleting.add(e.name))
+  renderFs()
   const btn = $('#fsDelete')
   setBusy(btn, true, '删除中')
-  const r = await api.fs.remove(state.current, items.map((e) => e.path))
-  setBusy(btn, false, '删除')
-  if (!r.ok) return toast('删除失败：' + r.error, 'error')
-  const bad = r.data.filter((x) => !x.ok)
-  toast(
-    `删除完成：成功 ${r.data.length - bad.length} / ${r.data.length}` +
-      (bad.length ? '\n✘ ' + bad.map((x) => baseName(x.path) + '：' + (x.message || '')).join('；') : ''),
-    bad.length ? 'error' : 'success'
-  )
+  try {
+    const r = await api.fs.remove(state.current, items.map((e) => e.path))
+    if (!r.ok) return toast('删除失败：' + r.error, 'error')
+    const bad = r.data.filter((x) => !x.ok)
+    toast(
+      `删除完成：成功 ${r.data.length - bad.length} / ${r.data.length}` +
+        (bad.length ? '\n✘ ' + bad.map((x) => baseName(x.path) + '：' + (x.message || '')).join('；') : ''),
+      bad.length ? 'error' : 'success'
+    )
+  } finally {
+    // 无论成功失败都解除禁用与按钮忙碌；成功路径随后由 fsLoad 重新渲染
+    state.fs.deleting.clear()
+    setBusy(btn, false, '删除')
+    renderFs()
+  }
   fsLoad(state.fs.path)
 }
 
@@ -3104,21 +3379,32 @@ function bindFs() {
   }
   list.addEventListener('click', (e) => {
     const row = e.target.closest('.fs-row')
-    if (!row) return
+    if (!row || row.classList.contains('deleting')) return // 删除中的行不可选
     const name = row.dataset.name
-    // 与本机栏一致：普通点击 = 单选（替换当前选择）；Ctrl/⌘ + 点击 = 加入/移出多选
-    if (e.ctrlKey || e.metaKey) {
+    // 当前显示顺序（已按排序/隐藏过滤），作为 Shift 范围选择的依据
+    const names = Array.from(list.querySelectorAll('.fs-row')).map((r) => r.dataset.name)
+    // 普通点击 = 单选；Ctrl/⌘ = 加入/移出多选；Shift = 从锚点到本项连续多选
+    if (e.shiftKey) {
+      applyShiftRange(state.fs.sel, names, state.fs.anchor, name)
+    } else if (e.ctrlKey || e.metaKey) {
       if (state.fs.sel.has(name)) state.fs.sel.delete(name)
       else state.fs.sel.add(name)
+      state.fs.anchor = name
     } else {
       state.fs.sel.clear()
       state.fs.sel.add(name)
+      state.fs.anchor = name
     }
     // 同步所有行的选中态（Ctrl 取消某一项时可能还有其他选中项）
     list.querySelectorAll('.fs-row').forEach((r) =>
       r.classList.toggle('picked', state.fs.sel.has(r.dataset.name))
     )
     updateFsInfo()
+    // Shift 是纯选择操作，不参与双击激活
+    if (e.shiftKey) {
+      lastFsClick = { name: '', at: 0 }
+      return
+    }
     const now = Date.now()
     const isDouble = lastFsClick.name === name && now - lastFsClick.at < 400
     lastFsClick = isDouble ? { name: '', at: 0 } : { name, at: now }
@@ -3127,7 +3413,7 @@ function bindFs() {
   })
   list.addEventListener('dblclick', (e) => {
     const row = e.target.closest('.fs-row')
-    if (!row) return
+    if (!row || row.classList.contains('deleting')) return // 删除中的行不激活
     lastFsClick = { name: '', at: 0 }
     fsActivate(state.fs.entries.find((x) => x.name === row.dataset.name))
   })
@@ -3136,6 +3422,7 @@ function bindFs() {
   list.addEventListener('contextmenu', (e) => {
     e.preventDefault()
     const row = e.target.closest('.fs-row')
+    if (row && row.classList.contains('deleting')) return // 删除中的行不弹菜单
     if (!row) {
       return showMenu(e, [
         { label: '新建文件夹', onClick: () => fsNewDir() },
@@ -3213,16 +3500,27 @@ function bindFs() {
   }
   lfBox.addEventListener('click', (e) => {
     const row = e.target.closest('.fs-row')
-    if (!row) return
+    if (!row || row.classList.contains('deleting')) return // 删除中的行不可选
     const name = row.dataset.name
-    if (e.ctrlKey) {
+    // 当前显示顺序（已按排序过滤），作为 Shift 范围选择的依据
+    const names = Array.from(lfBox.querySelectorAll('.fs-row')).map((r) => r.dataset.name)
+    if (e.shiftKey) {
+      applyShiftRange(state.lf.sel, names, state.lf.anchor, name)
+    } else if (e.ctrlKey || e.metaKey) {
       if (state.lf.sel.has(name)) state.lf.sel.delete(name)
       else state.lf.sel.add(name)
+      state.lf.anchor = name
     } else {
       state.lf.sel.clear()
       state.lf.sel.add(name)
+      state.lf.anchor = name
     }
     renderLf()
+    // Shift 是纯选择操作，不参与双击激活
+    if (e.shiftKey) {
+      lastLfClick = { name: '', at: 0 }
+      return
+    }
     const now = Date.now()
     const isDouble = lastLfClick.name === name && now - lastLfClick.at < 400
     lastLfClick = isDouble ? { name: '', at: 0 } : { name, at: now }
@@ -3233,7 +3531,7 @@ function bindFs() {
   lfBox.addEventListener('dblclick', (e) => {
     // 原生双击到了也照常处理（拖拽生效时可能永远不来，所以上面还留了手动判定）
     const row = e.target.closest('.fs-row')
-    if (!row) return
+    if (!row || row.classList.contains('deleting')) return // 删除中的行不激活
     const ent = state.lf.entries.find((x) => x.name === row.dataset.name)
     lastLfClick = { name: '', at: 0 }
     lfActivate(ent)
@@ -3241,6 +3539,7 @@ function bindFs() {
   lfBox.addEventListener('contextmenu', (e) => {
     e.preventDefault()
     const row = e.target.closest('.fs-row')
+    if (row && row.classList.contains('deleting')) return // 删除中的行不弹菜单
     const ent = row ? state.lf.entries.find((x) => x.name === row.dataset.name) : null
     if (!ent) {
       return showMenu(e, [
@@ -3277,7 +3576,7 @@ function bindFs() {
   // 从本机栏把行拖出去（拖到右侧手机栏 = 上传到那个目录）
   lfBox.addEventListener('dragstart', (e) => {
     const row = e.target.closest('.fs-row')
-    if (!row || !e.dataTransfer) return
+    if (!row || !e.dataTransfer || row.classList.contains('deleting')) return // 删除中的行不可拖
     const ent = state.lf.entries.find((x) => x.name === row.dataset.name)
     if (!ent) return
     // 拖动的是多选里的某一项 → 整批一起走
@@ -3440,7 +3739,7 @@ function bindFs() {
   // 从手机栏把行拖出去（拖到左侧本机栏 = 下载到那个目录）
   list.addEventListener('dragstart', (e) => {
     const row = e.target.closest('.fs-row')
-    if (!row || !e.dataTransfer) return
+    if (!row || !e.dataTransfer || row.classList.contains('deleting')) return // 删除中的行不可拖
     const ent = state.fs.entries.find((x) => x.name === row.dataset.name)
     if (!ent) return
     // 拖的是多选里的某一项 → 整批一起下载
@@ -4685,6 +4984,131 @@ async function runTerm(cmd) {
   }
 }
 
+// ------------------------------------------------------------ 自定义快捷命令（终端页）
+// 占位符：{serial}=当前设备序列号；其余原样。scope=shell 走设备 shell，adb 走本机 adb。
+
+function cmExpand(cmd) {
+  return String(cmd || '').replace(/\{serial\}/g, state.current || '')
+}
+
+function renderCustomCmds() {
+  const box = $('#cmList')
+  if (!box) return
+  const list = state.customCmds || []
+  if (!list.length) {
+    box.innerHTML = '<span class="dim" style="font-size:11px">还没添加，点「＋ 管理」新建</span>'
+    return
+  }
+  box.innerHTML = list
+    .map(
+      (c, i) =>
+        `<button class="btn chip cm-chip" data-i="${i}" title="${esc(c.cmd)}">${esc(
+          c.name
+        )}${c.scope === 'adb' ? ' <span class="cm-scope">adb</span>' : ''}</button>`
+    )
+    .join('')
+  Array.from(box.querySelectorAll('.cm-chip')).forEach((b) =>
+    b.addEventListener('click', () => runCustomCmd(Number(b.dataset.i)))
+  )
+}
+
+async function runCustomCmd(i) {
+  const c = (state.customCmds || [])[i]
+  if (!c) return
+  const d = requireOnline()
+  if (!d) return
+  const cmd = cmExpand(c.cmd)
+  const out = $('#termOut')
+  out.insertAdjacentHTML('beforeend', `<div class="cmd">$ ${esc(cmd)}${c.scope === 'adb' ? '  (本机 adb)' : ''}</div>`)
+  out.scrollTop = out.scrollHeight
+  const r = await api.cmd.exec(d.serial, c.scope === 'adb' ? 'adb' : 'shell', cmd)
+  if (!r.ok) {
+    out.insertAdjacentHTML('beforeend', `<div class="err">${esc(r.error || r.out || '执行失败')}</div>`)
+  } else {
+    out.insertAdjacentHTML(
+      'beforeend',
+      `<div class="${r.ok && r.code === 0 ? 'ok' : 'err'}">${esc(r.out || '(无输出)')}</div>`
+    )
+  }
+  out.scrollTop = out.scrollHeight
+}
+
+// 用右侧工具抽屉编辑自定义命令（增删、改名、改命令、选 scope）
+function openCmdManager() {
+  const list = (state.customCmds || []).map((c) => ({ ...c })) // 编辑副本，保存才落盘
+  const draft = () => {
+    const rows = $$('#cmEditList .cm-edit-row')
+    return rows.map((row, i) => ({
+      id: row.dataset.id || list[i]?.id || String(Date.now() + i),
+      name: row.querySelector('.cm-edit-name').value.trim(),
+      cmd: row.querySelector('.cm-edit-cmd').value.trim(),
+      scope: row.querySelector('.cm-edit-scope').value
+    }))
+  }
+  const paint = () => {
+    const box = $('#cmEditList')
+    if (!box) return
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-mini">还没有自定义命令，点「添加一条」新建</div>'
+      return
+    }
+    box.innerHTML = list
+      .map(
+        (c, i) => `<div class="cm-edit-row" data-id="${esc(c.id || i)}">
+          <div class="tool-row">
+            <input class="input sm-input flex1 cm-edit-name" placeholder="显示名称" value="${esc(c.name)}" />
+            <select class="input sm-input cm-edit-scope">
+              <option value="shell" ${c.scope !== 'adb' ? 'selected' : ''}>设备 shell</option>
+              <option value="adb" ${c.scope === 'adb' ? 'selected' : ''}>本机 adb</option>
+            </select>
+            <button class="btn ghost sm cm-edit-del" title="删除这一条">✕</button>
+          </div>
+          <div class="tool-row">
+            <input class="input sm-input mono flex1 cm-edit-cmd" placeholder="命令，如 getprop ro.product.model；{serial} 可占位" value="${esc(c.cmd)}" />
+          </div>
+        </div>`
+      )
+      .join('')
+    Array.from(box.querySelectorAll('.cm-edit-del')).forEach((btn, i) =>
+      btn.addEventListener('click', () => {
+        const cur = draft()
+        cur.splice(i, 1)
+        list.length = 0
+        list.push(...cur)
+        paint()
+      })
+    )
+  }
+  const body = `
+    <div class="tool-tip" style="margin-bottom:8px">命令在终端页一键执行。scope 选「设备 shell」走 <span class="mono">adb shell</span>，「本机 adb」走 adb 命令本身。<span class="mono">{serial}</span> 会自动替换成当前设备序列号。</div>
+    <div id="cmEditList"></div>
+    <div class="set-acts" style="padding-top:8px">
+      <button class="btn ghost sm" id="cmEditAdd">＋ 添加一条</button>
+    </div>`
+  openUtil('自定义命令', '终端页的「我的命令」栏', body, '<button class="btn ghost" id="cmEditCancel">取消</button><button class="btn primary" id="cmEditSave">保存</button>')
+  paint()
+  $('#cmEditAdd').addEventListener('click', () => {
+    list.push(...draft())
+    list.push({ id: '', name: '', cmd: '', scope: 'shell' })
+    paint()
+  })
+  $('#cmEditCancel').addEventListener('click', closeUtil)
+  $('#cmEditSave').addEventListener('click', async () => {
+    const final = draft().filter((c) => c.name && c.cmd)
+    try {
+      const r = await api.cmd.save(final)
+      if (!r.ok) throw new Error(r.error)
+      state.customCmds = (r.data || []).slice()
+      state.settings.customCmds = state.customCmds
+      renderCustomCmds()
+      closeUtil()
+      toast('已保存 ' + state.customCmds.length + ' 条自定义命令', 'success')
+    } catch (e) {
+      toast('保存失败：' + (e.message || e), 'error')
+    }
+  })
+}
+
 // ------------------------------------------------------------ Tab
 
 // ============================================================ 投屏（截图流）
@@ -5736,6 +6160,84 @@ function bindTools() {
     )}（${r.data.count} 行）</div><div class="tool-row" style="margin-top:8px"><button class="btn ghost sm" id="rpCsvOpen">打开 CSV</button></div>`
     $('#rpCsvOpen').addEventListener('click', () => api.misc.openPath(r.data.path))
   })
+
+  // ---------------- 端口转发
+  $('#pfReload').addEventListener('click', loadPortRules)
+  $('#pfKind').addEventListener('change', loadPortRules)
+  $('#pfAdd').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const kind = $('#pfKind').value
+    const local = $('#pfLocal').value.trim()
+    const remote = $('#pfRemote').value.trim()
+    if (!local || !remote) return toast('本地地址与远端地址都要填，例如 tcp:8080', 'error')
+    const btn = $('#pfAdd')
+    setBusy(btn, true, '添加中')
+    const r = await api.port.change(d.serial, kind, 'add', local, remote)
+    setBusy(btn, false, '添加')
+    if (!r.ok) return toast('添加失败：' + (r.error || r.out), 'error')
+    if (r.code !== 0) return toast('添加失败：' + (r.out || '命令未成功'), 'error')
+    $('#pfLocal').value = ''
+    $('#pfRemote').value = ''
+    toast('转发已添加', 'success')
+    loadPortRules()
+  })
+  $('#pfRemoveAll').addEventListener('click', async () => {
+    const d = requireOnline()
+    if (!d) return
+    const kind = $('#pfKind').value
+    if (!confirm('确定清空当前设备所有 ' + (kind === 'reverse' ? 'reverse' : 'forward') + ' 转发规则？')) return
+    const r = await api.port.change(d.serial, kind, 'removeAll')
+    if (!r.ok) return toast('清空失败：' + (r.error || r.out), 'error')
+    toast('已清空该方向的转发规则', 'success')
+    loadPortRules()
+  })
+}
+
+// 端口转发：列出当前设备规则，每条带删除（二次确认）
+async function loadPortRules() {
+  const box = $('#pfList')
+  if (!box) return
+  const d = requireOnline()
+  if (!d) {
+    box.innerHTML = '<div class="empty-mini">请先选择在线设备</div>'
+    return
+  }
+  box.innerHTML = '<div class="empty-mini">读取中…</div>'
+  const kind = $('#pfKind').value
+  const r = await api.port.list(d.serial, kind)
+  if (!r.ok) {
+    box.innerHTML = `<div class="fs-err">${esc(r.error || '读取失败')}</div>`
+    return
+  }
+  const rules = r.data && r.data.rules ? r.data.rules : []
+  if (!rules.length) {
+    box.innerHTML = '<div class="empty-mini">当前没有转发规则</div>'
+    return
+  }
+  box.innerHTML = rules
+    .map(
+      (x, i) => `<div class="pf-row" data-i="${i}">
+        <span class="mono pf-lr" title="${esc(x.local)} → ${esc(x.remote)}">${esc(x.local)} <span class="dim">→</span> ${esc(x.remote)}</span>
+        <button class="btn ghost sm pf-del" title="删除这条转发">✕</button>
+      </div>`
+    )
+    .join('')
+  Array.from(box.querySelectorAll('.pf-del')).forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      const rule = rules[Number(btn.closest('.pf-row').dataset.i)]
+      if (!rule) return
+      if (!confirm(`删除转发规则？\n${rule.local} → ${rule.remote}`)) return
+      setBusy(btn, true, '删除中')
+      const rr = await api.port.change(d.serial, kind, 'remove', rule.local)
+      if (!rr.ok) {
+        setBusy(btn, false, '✕')
+        return toast('删除失败：' + (rr.error || rr.out), 'error')
+      }
+      toast('转发规则已删除', 'success')
+      loadPortRules()
+    })
+  )
 }
 
 function renderUiList() {
@@ -5778,6 +6280,7 @@ function toolsOnShow() {
     if (d && d.state === 'device') {
       tools.loadBatt()
       tools.loadToggles()
+      loadPortRules()
     }
   }
 }
@@ -7224,6 +7727,10 @@ function bindUI() {
       runFromInput()
     })
   )
+  // 自定义快捷命令
+  renderCustomCmds()
+  const cmManage = $('#cmManage')
+  if (cmManage) cmManage.addEventListener('click', openCmdManager)
 
   // 主进程通知
   api.misc.onNotify((n) => toast(n.text, n.type === 'error' ? 'error' : 'success'))
@@ -7423,6 +7930,8 @@ async function boot() {
   state.saved = r.data.wireless || []
   state.settings = r.data.settings || {}
   state.configFile = r.data.configFile || ''
+  // 自定义快捷命令：settings 里存的是权威数据，取一份到 state 供终端页渲染
+  state.customCmds = Array.isArray(state.settings.customCmds) ? state.settings.customCmds.slice() : []
 
   // 应用设置
   const s = state.settings

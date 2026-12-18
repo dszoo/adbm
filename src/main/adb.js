@@ -1671,6 +1671,50 @@ async function execShell(serial, cmd) {
   }
 }
 
+// ---------------------------------------------------------------- 端口转发（forward / reverse）
+// forward: 电脑端口 → 手机；reverse: 手机端口 → 电脑（含反向代理）。
+// adb forward --list 输出每行: <serial> <local> <remote>
+function parsePortRules(text) {
+  const out = []
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const t = line.trim()
+    if (!t) continue
+    const parts = t.split(/\s+/)
+    if (parts.length < 3) continue
+    out.push({ serial: parts[0], local: parts[1], remote: parts.slice(2).join(' ') })
+  }
+  return out
+}
+
+async function portList(serial, kind) {
+  const dir = kind === 'reverse' ? 'reverse' : 'forward'
+  const r = await run(['-s', serial, dir, '--list'])
+  return {
+    ok: r.ok,
+    rules: parsePortRules(r.stdout || ''),
+    error: (r.stderr || '').trim()
+  }
+}
+
+// action: add / remove / removeAll
+async function portChange(serial, kind, action, local, remote) {
+  const dir = kind === 'reverse' ? 'reverse' : 'forward'
+  let args
+  if (action === 'add') {
+    if (!local || !remote) throw new Error('本机地址与远端地址都不能为空')
+    args = ['-s', serial, dir, String(local), String(remote)]
+  } else if (action === 'remove') {
+    if (!local) throw new Error('本机地址不能为空')
+    args = ['-s', serial, dir, '--remove', String(local)]
+  } else if (action === 'removeAll') {
+    args = ['-s', serial, dir, '--remove-all']
+  } else {
+    throw new Error('未知的端口转发操作：' + action)
+  }
+  const r = await run(args)
+  return { ok: r.ok, out: (r.stdout || '') + (r.stderr || ''), code: r.code }
+}
+
 async function reboot(serial, mode) {
   const args = ['-s', serial, 'reboot']
   if (mode) args.push(mode)
@@ -2236,6 +2280,9 @@ module.exports = {
   clearLogcat,
   pidOf,
   execShell,
+  parsePortRules,
+  portList,
+  portChange,
   reboot,
   killAll,
   humanSize,

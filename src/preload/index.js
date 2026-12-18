@@ -257,6 +257,28 @@ contextBridge.exposeInMainWorld('api', {
     exec: (serial, cmd) => invoke('term:exec', serial, cmd)
   },
 
+  // 全局快捷键
+  hotkey: {
+    defs: () => invoke('hotkey:defs'),
+    setEnabled: (v) => invoke('hotkey:setEnabled', v),
+    setBinding: (action, accelerator) => invoke('hotkey:setBinding', action, accelerator),
+    reset: () => invoke('hotkey:reset')
+  },
+
+  // 自定义快捷命令（终端页）
+  cmd: {
+    list: () => invoke('cmd:list'),
+    save: (list) => invoke('cmd:save', list),
+    exec: (serial, scope, cmd) => invoke('cmd:exec', serial, scope, cmd)
+  },
+
+  // 端口转发管理
+  port: {
+    list: (serial, kind) => invoke('port:list', serial, kind),
+    change: (serial, kind, action, local, remote) =>
+      invoke('port:change', serial, kind, action, local, remote)
+  },
+
   misc: {
     openPath: (p) => invoke('shell:openPath', p),
     showItem: (p) => invoke('shell:showItem', p),
@@ -268,6 +290,7 @@ contextBridge.exposeInMainWorld('api', {
   // 系统托盘：主进程发来命令；setCurrent 回写当前选中设备供菜单打勾
   tray: {
     setCurrent: (serial) => invoke('tray:setCurrent', serial),
+    setEnabled: (enabled) => invoke('tray:setEnabled', enabled),
     onSelectDevice: (cb) => on('tray:selectDevice', cb),
     onOpenSettings: (cb) => on('tray:openSettings', cb)
   },

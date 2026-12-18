@@ -16,6 +16,10 @@ let data = {
     uploadDir: '/sdcard/Download',
     defaultAppFilter: 'third',
     perfInterval: 2000,
+    trayEnabled: true,
+    hotkeysEnabled: true,
+    hotkeys: {},
+    customCmds: [],
     lastTab: 'overview'
   }
 }

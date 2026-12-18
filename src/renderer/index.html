@@ -316,7 +316,7 @@
                     <div class="empty-mini">选择设备后加载…</div>
                   </div>
                   <div class="fs-col-foot fs-tip-foot">
-                    <span class="dim" id="fsTip">双击进入 · 右键管理 · 与左侧文件夹互相拖入</span>
+                    <span class="dim" id="fsTip">单击选中 · Ctrl/Shift 连选 · 双击进入 · 右键管理 · 与左侧文件夹互相拖入</span>
                   </div>
                 </div>
               </div>
@@ -656,6 +656,27 @@
                   <div id="rpOut" class="tool-out"></div>
                   <div class="tool-tip">HTML 报告含设备信息、应用清单、崩溃/ANR、环境明细，可直接发给同事。</div>
                 </div>
+
+                <div class="panel">
+                  <div class="panel-title">端口转发</div>
+                  <div class="tool-row">
+                    <select id="pfKind" class="input sm-input" title="转发方向">
+                      <option value="forward">forward（电脑→手机）</option>
+                      <option value="reverse">reverse（手机→电脑）</option>
+                    </select>
+                    <button id="pfReload" class="btn ghost sm">刷新</button>
+                    <button id="pfRemoveAll" class="btn ghost sm danger-text" title="清空当前方向的所有转发">清空</button>
+                  </div>
+                  <div class="tool-row">
+                    <input id="pfLocal" class="input flex1 sm-input mono" placeholder="本地 tcp:8080" autocomplete="off" />
+                    <input id="pfRemote" class="input flex1 sm-input mono" placeholder="远端 tcp:80" autocomplete="off" />
+                    <button id="pfAdd" class="btn primary sm">添加</button>
+                  </div>
+                  <div id="pfList" class="pf-list">
+                    <div class="empty-mini">刷新后列出当前设备的转发规则</div>
+                  </div>
+                  <div class="tool-tip">forward 把电脑端口转到手机，reverse 反之（含反向代理）。删除单条需二次确认。</div>
+                </div>
               </div>
             </section>
 
@@ -669,6 +690,11 @@
                 <button class="btn chip" data-cmd="wm size">分辨率</button>
                 <button class="btn chip" data-cmd="dumpsys activity activities | grep mResumedActivity">前台界面</button>
                 <button class="btn chip" data-cmd="df -h /data">存储</button>
+              </div>
+              <div class="toolbar wrap cm-bar">
+                <span class="dim">我的命令：</span>
+                <div id="cmList" class="cm-list"></div>
+                <button class="btn chip" id="cmManage" title="管理自定义命令">＋ 管理</button>
               </div>
               <div class="term-out" id="termOut"></div>
               <div class="term-input-row">

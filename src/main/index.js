@@ -9,6 +9,8 @@ const ipc = require('./ipc')
 const appmeta = require('./appmeta')
 const scrcpy = require('./scrcpy')
 const tray = require('./tray')
+const devReload = require('./devReload')
+const globalHotkey = require('./globalHotkey')
 
 let win = null
 let pollTimer = null
@@ -89,9 +91,11 @@ function createWindow() {
     console.log('[did-fail-load]', code, desc)
   })
 
-  // 点窗口关闭按钮只隐藏到托盘；真正退出由托盘「退出」或 before-quit 触发
+  // 托盘启用时：点关闭按钮只隐藏到托盘，真正退出由托盘「退出」/before-quit 触发
+  // 托盘禁用时：点关闭按钮就是正常关闭窗口 → window-all-closed → 退出程序
   win.on('close', (e) => {
     if (isQuitting) return
+    if (!trayEnabled()) return
     e.preventDefault()
     win.hide()
   })
@@ -123,6 +127,10 @@ function quitApp() {
   app.quit()
 }
 
+function trayEnabled() {
+  return store.get().settings.trayEnabled !== false
+}
+
 function setupTray() {
   tray.create({
     devices: () => trayDevices,
@@ -137,9 +145,56 @@ function setupTray() {
   })
 }
 
+// 设置里切换托盘开关：即时创建/销毁图标。禁用时若窗口正隐藏（托盘里），先显示出来，避免程序"消失"
+function applyTrayEnabled(enabled) {
+  if (enabled) {
+    setupTray()
+  } else {
+    tray.destroy()
+    if (win && !win.isDestroyed() && !win.isVisible()) showWindow()
+  }
+}
+
 function setTrayCurrent(serial) {
   trayCurrent = serial || ''
   tray.refreshMenu()
+}
+
+// ------------------------------------------------------------ 全局快捷键动作
+// 显示/隐藏窗口切换：窗口可见且聚焦就藏回托盘，否则唤回（托盘禁用时隐藏即等于退出，不做隐藏）
+function toggleWindow() {
+  if (!trayEnabled()) {
+    showWindow()
+    return
+  }
+  if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) win.hide()
+  else showWindow()
+}
+
+// 后台截图：用当前选中设备，存到截图目录，结果用通知告知（窗口不用显示）
+async function captureInBackground() {
+  const serial = trayCurrent
+  if (!serial) {
+    notify('还没有选中设备，无法截图', 'error')
+    return
+  }
+  try {
+    const cfg = store.get().settings || {}
+    const dir = cfg.shotDir || path.join(app.getPath('pictures'), 'ADB手机管家')
+    fs.mkdirSync(dir, { recursive: true })
+    const buf = await adb.screenshot(serial)
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+    const file = path.join(dir, `${serial.replace(/[.:]/g, '_')}_${stamp}.png`)
+    fs.writeFileSync(file, buf)
+    notify(`截图已保存：${path.basename(file)}`, 'success')
+  } catch (e) {
+    notify('截图失败：' + (e && e.message ? e.message : String(e)), 'error')
+  }
+}
+
+function refreshDevicesHotkey() {
+  pollDevices(true)
+  notify('设备列表已刷新', 'success')
 }
 
 // ------------------------------------------------------------ 设备轮询
@@ -270,7 +325,16 @@ app.whenReady().then(async () => {
   createWindow()
   ipc.register(win)
   ipc.setTrayCurrentHandler(setTrayCurrent)
-  setupTray()
+  ipc.setTrayEnabledHandler(applyTrayEnabled)
+  if (trayEnabled()) setupTray()
+
+  // 全局快捷键：托盘后台也能唤起窗口/截图/刷新，绑定与开关读持久化设置
+  globalHotkey.setHandlers({
+    show: toggleWindow,
+    capture: captureInBackground,
+    refresh: refreshDevicesHotkey
+  })
+  globalHotkey.start()
 
   // 提前把 scrcpy 嵌入助手编译起来（首次约 4~5 秒），别等到点投屏时才卡
   if (process.platform === 'win32') {
@@ -284,6 +348,9 @@ app.whenReady().then(async () => {
   })
 
   pollTimer = setInterval(() => pollDevices(false), 2000)
+
+  // 开发版热重载：renderer 改动刷新页面，main/preload 改动重启进程；打包版与自检模式自动不启用
+  devReload.start({ getWindow: () => win })
 
   if (process.env.ADBTOOL_SMOKE === '1') runSmoke()
   if (process.env.ADBTOOL_SELFTEST === '1') runSelfTest()
@@ -312,6 +379,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   isQuitting = true
   if (pollTimer) clearInterval(pollTimer)
+  devReload.stop()
+  globalHotkey.stop()
   tray.destroy()
   // 嵌入的 scrcpy 是主窗口的子窗口，不主动结束会留一个没有窗口的进程
   try {
