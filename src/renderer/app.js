@@ -762,6 +762,8 @@ async function selectDevice(serial) {
       path: '/sdcard',
       entries: [],
       sel: new Set(),
+      anchor: '', // Shift 连续多选的锚点（与初始 state.fs 保持一致）
+      deleting: new Set(), // 删除进行中的条目名（与初始 state.fs 保持一致）
       loading: false,
       error: '',
       serial: '',
@@ -880,7 +882,7 @@ function openSettings() {
       <label class="set-row">
         <div>
           <div class="set-name">启用系统托盘</div>
-          <div class="set-desc">开启时点关闭按钮会缩到托盘（右键可切换设备 / 显示窗口 / 设置 / 退出）；关闭时点关闭按钮直接退出程序。立即生效。</div>
+          <div class="set-desc">开启时点关闭或最小化按钮都会缩到托盘（右键可切换设备 / 显示窗口 / 设置 / 退出）；关闭时点关闭按钮直接退出程序、最小化回到任务栏。默认开启，立即生效。</div>
         </div>
         <input type="checkbox" id="setTrayEnabled" ${s.trayEnabled !== false ? 'checked' : ''} />
       </label>
@@ -1105,7 +1107,7 @@ function openSettings() {
       state.settings.trayEnabled = !v
       return toast('设置托盘失败：' + r.error, 'error')
     }
-    toast(v ? '已启用系统托盘：关闭窗口会缩到托盘' : '已关闭系统托盘：关闭窗口将直接退出', 'success')
+    toast(v ? '已启用系统托盘：关闭或最小化窗口都会缩到托盘' : '已关闭系统托盘：关闭窗口将直接退出，最小化回到任务栏', 'success')
   })
 
   // 全局快捷键：异步拉定义与当前绑定，渲染成可录制的输入框
@@ -1173,7 +1175,7 @@ function openSettings() {
     state.appFilter = 'third'
     state.perf.interval = 2000
     $('#autoReconnect').checked = true
-    // 托盘默认开启，且要真正重建图标/切换关闭行为
+    // 托盘默认开启，且要真正重建图标/切换关闭、最小化行为
     state.settings.trayEnabled = true
     if ($('#setTrayEnabled')) $('#setTrayEnabled').checked = true
     if (api.tray && api.tray.setEnabled) api.tray.setEnabled(true)
@@ -2857,6 +2859,9 @@ function renderFs() {
 }
 
 async function fsLoad(p, opts = {}) {
+  // 兜底：state.fs 若在别处被整体重建过，可能缺这两个新字段，补齐以免 .clear() 抛错中断加载
+  if (!state.fs.deleting) state.fs.deleting = new Set()
+  if (!state.fs.anchor) state.fs.anchor = ''
   const target = p || state.fs.path || '/sdcard'
   const keepSel = opts.keepSel ? new Set(state.fs.sel) : null
   state.fs.path = target
@@ -3013,6 +3018,9 @@ function lfQuickSync() {
 }
 
 async function lfLoad(dir) {
+  // 兜底：state.lf 若在别处被整体重建过，可能缺这两个新字段，补齐以免中断加载
+  if (!state.lf.deleting) state.lf.deleting = new Set()
+  if (!state.lf.anchor) state.lf.anchor = ''
   state.lf.loading = true
   state.lf.error = ''
   if (dir != null) {

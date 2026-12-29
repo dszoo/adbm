@@ -91,14 +91,22 @@ function createWindow() {
     console.log('[did-fail-load]', code, desc)
   })
 
-  // 托盘启用时：点关闭按钮只隐藏到托盘，真正退出由托盘「退出」/before-quit 触发
-  // 托盘禁用时：点关闭按钮就是正常关闭窗口 → window-all-closed → 退出程序
+  // 托盘启用时：点关闭或最小化按钮都只隐藏到托盘，真正退出由托盘「退出」/before-quit 触发
+  // 托盘禁用时：点关闭按钮正常关闭窗口 → window-all-closed → 退出程序；最小化仍回到任务栏
   win.on('close', (e) => {
     if (isQuitting) return
     if (!trayEnabled()) return
     e.preventDefault()
     win.hide()
   })
+
+  win.on('minimize', (e) => {
+    if (isQuitting) return
+    if (!trayEnabled()) return
+    e.preventDefault()
+    win.hide()
+  })
+  // 这里只是隐藏、并未真正 minimize；双击托盘或再次启动会由 showWindow 恢复
 
   win.on('closed', () => {
     win = null
