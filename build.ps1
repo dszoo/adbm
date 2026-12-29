@@ -1,0 +1,121 @@
+# ADB 手机管家 · 一键编译 / 打包
+#
+#   .\build.ps1                 编译 debug 版（最快，用来跑）
+#   .\build.ps1 -Mode release   编译 release 版并打 NSIS 安装包
+#   .\build.ps1 -Mode release -Zip
+#                               在上面基础上再出一个免安装 zip
+#   .\build.ps1 -Mode check     只做类型检查
+#
+# 说明：Rust 走的是 GNU 工具链（stable-x86_64-pc-windows-gnu），不需要 MSVC；
+# 但 gcc/ld/dlltool 来自 MinGW，PATH 里没有时脚本会自己找。
+
+param(
+  [ValidateSet('debug', 'release', 'check')]
+  [string]$Mode = 'debug',
+  [switch]$Zip,
+  [string]$Toolchain = 'stable-x86_64-pc-windows-gnu'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $root
+
+# ------------------------------------------------------------ 环境
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+if (Test-Path $cargoBin) { $env:PATH = "$cargoBin;$env:PATH" }
+
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+  throw "没找到 cargo。先装 Rust：https://rustup.rs （或 rustup toolchain install $Toolchain）"
+}
+
+# MinGW 的 bin 目录：环境变量 -> winget 安装位置 -> 常见路径
+$mingwCandidates = @()
+if ($env:ADBM_MINGW_BIN) { $mingwCandidates += $env:ADBM_MINGW_BIN }
+$wingetRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+if (Test-Path $wingetRoot) {
+  Get-ChildItem $wingetRoot -Directory -Filter 'BrechtSanders.WinLibs*' -ErrorAction SilentlyContinue |
+    ForEach-Object { $mingwCandidates += (Join-Path $_.FullName 'mingw64\bin') }
+}
+$mingwCandidates += 'C:\mingw64\bin', 'C:\msys64\mingw64\bin'
+$mingw = $mingwCandidates | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+if ($mingw) {
+  $env:PATH = "$mingw;$env:PATH"
+} else {
+  Write-Host "[warn] 没找到 MinGW（gcc.exe）。链接阶段很可能失败，可先装： winget install BrechtSanders.WinLibs.POSIX.UCRT" -ForegroundColor Yellow
+}
+
+# 当前 PowerShell 不会继承新加的 PATH，所以每次都显式指定工具链
+if ($Toolchain) { $env:RUSTUP_TOOLCHAIN = $Toolchain }
+
+Write-Host "cargo      : $((Get-Command cargo).Source)"
+Write-Host "toolchain  : $Toolchain"
+if ($mingw) { Write-Host "mingw      : $mingw" }
+Write-Host ""
+
+# ------------------------------------------------------------ 编译
+function Invoke-Cargo {
+  param([string[]]$CargoArgs)
+  & cargo @CargoArgs
+  if ($LASTEXITCODE -ne 0) { throw "cargo $($CargoArgs -join ' ') 失败（exit $LASTEXITCODE）" }
+}
+
+switch ($Mode) {
+  'check' {
+    Invoke-Cargo @('check', '--workspace')
+    Write-Host "`n类型检查通过。" -ForegroundColor Green
+    return
+  }
+  'debug' {
+    Invoke-Cargo @('build', '-p', 'adbm-app')
+    $exe = Join-Path $root 'target\debug\adbm-app.exe'
+  }
+  'release' {
+    Invoke-Cargo @('build', '-p', 'adbm-app', '--release')
+    $exe = Join-Path $root 'target\release\adbm-app.exe'
+  }
+}
+
+if (-not (Test-Path $exe)) { throw "编译完成但没找到 $exe" }
+$size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+Write-Host "`n可执行文件：$exe（$size MB）" -ForegroundColor Green
+
+if ($Mode -eq 'debug') {
+  Write-Host "直接运行：`n  `$env:ADBM_RESOURCES='$root\resources'; $exe" -ForegroundColor DarkGray
+  return
+}
+
+# ------------------------------------------------------------ 打安装包
+# NSIS 安装包由 tauri-cli 生成；没装就先装一次
+& cargo tauri --version *> $null
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "`n首次打包：安装 tauri-cli（一次即可，需要几分钟）..." -ForegroundColor Cyan
+  Invoke-Cargo @('install', 'tauri-cli', '--locked')
+}
+
+Write-Host "`n打包 NSIS 安装包..." -ForegroundColor Cyan
+# tauri.conf.json 跟着 app crate 走，所以要到它目录里执行
+Push-Location (Join-Path $root 'crates\adbm-app')
+& cargo tauri build --bundles nsis
+$tauriExit = $LASTEXITCODE
+Pop-Location
+if ($tauriExit -ne 0) {
+  Write-Host "[warn] NSIS 打包失败（常见原因：下载 NSIS 工具超时）。release 版 exe 已可用：$exe" -ForegroundColor Yellow
+} else {
+  $nsis = Get-ChildItem (Join-Path $root 'target\release\bundle\nsis') -Filter '*.exe' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($nsis) { Write-Host "安装包：$($nsis.FullName)" -ForegroundColor Green }
+}
+
+# ------------------------------------------------------------ 免安装 zip
+if ($Zip) {
+  $stage = Join-Path $root 'target\portable'
+  if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+  New-Item -ItemType Directory -Path $stage | Out-Null
+  Copy-Item $exe (Join-Path $stage 'ADB手机管家.exe')
+  Copy-Item (Join-Path $root 'resources') (Join-Path $stage 'resources') -Recurse
+  $zipPath = Join-Path $root 'target\ADB手机管家-便携版.zip'
+  if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+  Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath
+  $zipSize = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+  Write-Host "免安装包：$zipPath（$zipSize MB）" -ForegroundColor Green
+}

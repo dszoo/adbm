@@ -1,6 +1,6 @@
 //! 文件：手机端增删改查、本机栏、预览
 
-use crate::paths::{human_size, sh_quote};
+use crate::paths::sh_quote;
 use crate::runner::{Adb, RunOpts};
 use base64::Engine;
 use regex::Regex;

@@ -194,6 +194,7 @@ struct Rec {
     started_at: Instant,
     stopped_at: Option<Instant>,
     time_limit: i64,
+    #[allow(dead_code)]
     err: Arc<Mutex<String>>,
     done: Arc<AtomicBool>,
 }

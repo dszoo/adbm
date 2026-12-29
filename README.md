@@ -1,21 +1,11 @@
 # ADB 手机管家
 
-Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**无线调试优先**，随包带 `adb.exe`，目标机器不用装 Android SDK、不用装 Node（打包版）或只需要 Node 18+（跑源码）。
+Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**无线调试优先**，随包带 `adb.exe` 与 `scrcpy`，目标机器不用装 Android SDK。
 
-
-
-* 十个页面：概览 / 应用 / 文件 / 投屏 / 性能 / 截图 / Logcat / 终端 / 工具 / 模拟器
-
-* 拖一个 `.apk` 到设备列表或投屏画面，松手即装
-
-* 投屏默认走截图流（零依赖）；点工具栏最右侧的 scrcpy 图标可用随包内置的 scrcpy 投屏，画面直接嵌在「投屏」页里，不弹独立窗口、不闪命令行
-
-* 录屏 / Monkey 压测 / UI 层级拾取 / 存储 Top / 电池详情 / 快捷开关 / 一键测试报告
+后端用 Rust 重写（Tauri 2），前端仍是原来那套原生 HTML/CSS/JS，界面与交互跟之前的版本一致。
 
 
 ***
-<img width="1788" height="1131" alt="20261214-220633" src="https://github.com/user-attachments/assets/00969a83-7389-4da5-8a44-9c276a02fdc8" />
-
 
 ## 一、功能
 
@@ -284,76 +274,35 @@ Windows 上的 ADB 手机管理工具，给内部测试同学日常使用：**�
 * **窗口缩放时的布局约定**：工具页卡片按内容高度排布（栅格行高用 `max-content`，不会因为容器变矮被摊平压盖）；概览页面板保持内容高度、不做拉伸；性能页的「进程 / 崩溃」区与「单应用跟踪」是弹性高度，最后一块吃掉剩余空间，整页铺满；标签栏永远单行——空间不够先让设备名进入省略号，再不够就自动切成图标模式（悬停有名称提示），不会出现字被挤成竖排的情况
 
 
-
 ***
 
 ## 二、快速开始
 
-### 从源码运行（当前默认方式）
+### 环境
 
-双击项目根目录的 `adbm.bat`，菜单：
+* Windows 10/11 + WebView2 运行时（Win11 自带；Win10 一般随 Edge 已装）
+* Rust 工具链（GNU 版即可，不需要 MSVC）：`rustup toolchain install stable-x86_64-pc-windows-gnu`
+* MinGW（gcc/ld/dlltool）：`winget install BrechtSanders.WinLibs.POSIX.UCRT`
 
+### 跑开发版
 
-
-```
-[1] 启动开发版（热重载：改源码自动刷新/重启）
-[2] 启动开发版（不热重载：改源码需手动重启）
-[3] 跑真机自检并截图（需要手机连着，约 1.5 分钟）
-[4] 打包便携版 exe（单文件绿色版）
-[5] 打包安装版 exe（NSIS 安装包）
-[6] 只验证安装链路  node scripts\test-install.js
-[7] 只验证文件管理  node scripts\test-fs.js
-[8] 打开项目目录
-[0] 退出
+```powershell
+cargo run -p adbm-app
 ```
 
+开发版和打包版用的是同一份资源：程序启动时先看环境变量 `ADBM_RESOURCES`，没有就往 exe 旁边、上两级目录找 `resources\`。所以从 `target\debug\` 直接跑也能找到仓库根下的 `resources\`。
 
+### 出安装包
 
-* **启动开发版拆成两项，热重载与不热重载各自独立**（原来合在 `1` 里，现在按是否热重载分开）：
-  * 选 `1`「热重载版」：没装依赖先 `npm install`（走 npmmirror 镜像）、Electron 运行时缺失就补下载，然后 `electron .`。**带热重载**：改 `src/renderer/` 下的 HTML/CSS/JS 会自动刷新窗口（不重启进程、设备与后台轮询不断）；改 `src/main/` 或 `src/preload/` 的 JS 会自动重启整个程序（主进程代码只能重启才生效）。250ms 防抖，打包后的 exe 不挂监听、不受影响；自检/冒烟模式也自动跳过
-  * 选 `2`「不热重载版」：同样直接跑源码，但设了 `ADBTOOL_NORELOAD=1`，改源码不会自动刷新/重启，需手动关掉程序再启动。适合调试热重载本身、或不想被文件改动打断时
-
-* 也支持命令行直接执行某一项：`adbm.bat 1`（热重载版）、`adbm.bat 2`（不热重载版）、`adbm.bat 3`（自检）等
-
-* 脚本是 **GBK 编码**，别用记事本另存为 UTF-8
-
-* 唯一前置：Node 18+。不需要 Android SDK、不需要 VS Build Tools
-
-
-
-```
-npm install
-npm start
+```powershell
+.\build.ps1 -Mode release     # 编译 + 打 NSIS 安装包 / 便携 zip
+.\build.ps1 -Mode debug       # 只编译，跑 target\debug\adbm-app.exe
+.\build.ps1 -Mode release -Zip   # 顺带出一个免安装 zip
 ```
 
-**本地不打包**：菜单 4 / 5 与 `npm run dist` / `npm run dist:portable` 只是命令入口，日常开发只跑源码，出安装包统一走 CI（见下）。
-
-### 发布安装包（GitHub Actions）
-
-打包环境在 GitHub 提供的 Windows runner 上，本机只要装 Node 就能开发。
-
-
-
-```
-git tag v1.0.1
-git push origin v1.0.1     # 推 tag 即触发：打包 + 建 draft Release
-```
-
-
-
-| 项    | 说明                                                                                                                                                        |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 触发   | 推 `v*` tag → 打包 + 直接发布正式 Release；或在 Actions 页面手动 Run workflow → 只出构建产物                                                                                 |
-| 产出   | NSIS 安装包 `ADBManager-<版本>-Setup.exe`、便携版 `ADBManager-<版本>-Portable.exe`，同时作为 Artifacts 保留 30 天                                                             |
-| 版本号  | 以 tag 为准，工作流会写回 `package.json` 再打包；手动构建则沿用现有版本号                                                                                                           |
-| 随包资源 | `resources\platform-tools`、`resources\aapt2`、`resources\scrcpy` 通过 `extraResources` 平铺到安装目录的 `resources\` 下（asar 里的 exe 不能执行，必须外置）；`resources\scrcpy` 是官方 v5.1 剔掉自带 adb 后的版本，约 17 MB，安装包因此大一点，换来开箱即用的投屏 |
-| 签名   | 没有证书，安装时 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行                                                                                                              |
-
-工作流文件：`.github\workflows\release-windows.yml`。
+脚本会自动把 `.cargo\bin` 和 MinGW 的 `bin` 拼进 PATH、设 `RUSTUP_TOOLCHAIN`（这两个在新建的终端里不会自动生效，手工敲 `cargo` 常常找不到命令就是这个原因）。
 
 ### 输出位置
-
-
 
 | 内容                 | 位置                                 |
 | ------------------ | ---------------------------------- |
@@ -363,221 +312,153 @@ git push origin v1.0.1     # 推 tag 即触发：打包 + 建 draft Release
 | 报告 / CSV / 导出的 APK | `下载\ADB手机管家-报告`、`下载\ADB手机管家-APK`   |
 | 配置                 | `%APPDATA%\ADB 手机管家\settings.json` |
 | 应用名与图标缓存           | `%APPDATA%\ADB 手机管家\app-cache`     |
+| scrcpy 下载目录        | `%APPDATA%\ADB 手机管家\scrcpy`        |
 
 ### 手机端准备（无线调试）
 
-
-
 1. 设置 → 关于手机 → 连点「版本号」7 次
-
 2. 开发者选项 → 打开「USB 调试」和「无线调试」
-
 3. 手机与电脑连同一 Wi-Fi
-
 4. 「无线调试」页 →「使用配对码配对设备」，记下 **6 位配对码** 和 **IP: 配对端口**
-
 5. 电脑端：填 IP →「配对设备…」填配对端口和码 → 配对成功后自动连上
-
 6. 下次打开自动重连（可在面板里关）
 
-> Android 11+ 的「配对端口」和「调试端口」是两个不同端口，无线调试页顶部显示的 
->
-> `IP:端口`
->
->  才是调试端口。
-
-
+> Android 11+ 的「配对端口」和「调试端口」是两个不同端口，无线调试页顶部显示的 `IP:端口` 才是调试端口。
 
 ***
 
 ## 三、技术要点
 
+### 分层
 
+* **`crates/adbm-core`**：全部业务逻辑，不依赖任何 GUI 框架 —— adb 调用与输出解析、应用名/图标解析（aapt2）、模拟器（AVD）、SDK 组件下载、传输队列、scrcpy 定位与启动、应用内更新、配置存储。可以单独 `cargo test` / 写命令行小程序验证。
+* **`crates/adbm-app`**：Tauri 2 外壳 —— 窗口、托盘、全局快捷键、文件对话框、scrcpy 子窗口嵌入、原生拖拽桥接，以及把 164 个 IPC 命令分派到 core。
+* **`crates/adbm-app/ui`**：界面，原生 HTML/CSS/JS，没有构建步骤。`api.js` 把原来 Electron `preload` 暴露的 `window.api` 形状 1:1 重建，所以 `app.js` 基本不用改。
 
-* **只用原生&#x20;**`adb.exe`：所有能力都是 adb 命令 + 输出解析，没有第三方 Android 库，没有 native 编译，便携版体积极小
+### 前端对接
 
-* **全应用只认一个 adb**：选路由 `src/main/toolchain.js` 一处决定，顺序是「手动指定 → 环境变量 `ADB_PATH` → 系统 PATH 里所有 adb → 常见 SDK 目录 → 随包 `resources/platform-tools` 兜底」，第一个存在的生效。**系统装了 adb 就用系统的，没装才用内置那份**；设置抽屉里不再有「自动」按钮。侧栏底部只显示 `adb 版本 · 来源`，鼠标悬停才出完整路径；诊断里会列出机器上其它 adb（版本不一致最容易互相杀 5037），检测到手动指定过时脚底多一个「恢复自动选 adb」
+* 所有命令走一条通道：`invoke('adbm', { channel, args })`，返回统一信封 `{ok, data | error}`，跟原来的 IPC 返回形状一致。
+* 事件走一条单播：Rust 端全部 `emit('adbm:event', { channel, payload })`，`api.js` 再按 channel 分发给订阅者（`devices:changed`、`appmeta:progress`、`logcat:data`、`scrcpy:stats`、`xf:update` 等 13 个）。
+* 本地图片用 `asset://` 协议而不是 `file://`：应用图标、截图、投屏帧都用 `convertFileSrc()` 过一遍，`assetProtocol.scope` 放开到 `**`。
+* 拖拽安装 APK：Tauri 会拦住 DOM 的 drop 事件，所以由 `onDragDropEvent` 拿到原生路径，再用 `elementFromPoint` 在落点元素上合成 `dragenter/dragover/drop`，路径塞进 `window.__adbm.pendingDropPaths` 供原有逻辑读取（拖拽安装 / 上传 / 本机列表拖放四条路径全部复用同一套前端逻辑）。
 
-* **SDK 发现与 adb 选用来解耦**：模拟器页找 `emulator.exe` 时用 `toolchain.sdkRoots()`（环境变量 / `LOCALAPPDATA\Android\Sdk` / 常见盘符 / PATH 里 adb 的上一级），不再从「当前 adb 路径」反推——否则一旦用随包 adb 兜底，反推出的 SDK 会变成 `<应用目录>\resources`，模拟器就全部消失了
+### 关键取舍
 
-* **投屏为什么是截图流**：每帧一次 `screencap`，本机模拟器约 2 帧 / 秒、USB 真机 3–6 帧 / 秒、无线 1–2 帧 / 秒。够点按钮和看界面变化，滑动会有拖影
-
-* **投屏帧不走 IPC**：单帧 PNG 1–2MB，转 base64 过 IPC 会把界面卡死。现在由主进程写临时 PNG（`%TEMP%\adbtool-mirror\adbtool-mirror-frame.png`），渲染层用 `file://` 加时间戳加载，顺带不会堆内存
-
-* **文件列目录必须带尾部&#x20;**`/`：Android toybox 的 `ls` 对符号链接（`/sdcard → /storage/self/primary`）只在带斜杠时才展开目录内容
-
-* `input text`**&#x20;只支持 ASCII**：中文只能走手机输入法或先贴到手机剪贴板
-
-* `dumpsys package`**&#x20;不含应用名**（国产 ROM 实测）：必须解析 APK，见上面 aapt2 的只读关键段方案
-
-* **拖拽取真实路径**：Electron 32+ 移除了 `File.path`，改用 `webUtils.getPathForFile`；从压缩包或网盘客户端拖出的「虚拟文件」拿不到路径，会提示只支持本地 apk
-
-* **上传为什么逐个拼全路径**：只把目标目录交给 `adb push` 时，设备端（Android 16 的 FUSE + adb 37）会把较长的文件名截短，`.png` 这类扩展名会跟着丢掉。改成 `目录/文件名` 显式传入就稳定保留原名，所以队列里的每个任务都存完整远端路径
-
-* **栏间拖拽走自定义 MIME**：本机栏的行是 HTML 元素，没有真实文件，`dataTransfer.files` 是空的。拖起时写入 `application/x-adbtool-local`（JSON 路径数组），手机栏按这个类型判断「这是内部拖拽」，落点行是目录就传进那个子目录
-
-* **重命名/新建走应用内输入框**：Electron 没有实现 `window.prompt`（调用直接抛异常，右键重命名表现为「点了没反应」），统一换成 `#askBox` 弹窗，回车确定、Esc 取消
-
-* **拖拽行上的双击要自己算**：本机栏的行为了能拖到手机栏加了 `draggable="true"`，Chromium 会把行上的 `dblclick` 吞掉，双击目录就没反应。现在 `click` 里记「上一次点的哪条、什么时候」，300–400ms 内点到同一条就当作双击进入，原生 `dblclick` 仍保留兜底（两处都会先清标记，不会进两次）
-
-* **悬停缩略图在主进程出图**：`nativeImage.createThumbnailFromPath(p, {width:320,height:320})` 直接读盘出小图再转 `dataUrl` 给页面，既不用 `file://`（渲染层开了沙箱），也不会把几 MB 原图搬进 DOM；失败就静默不弹
-
-* **本机删除走回收站**：`shell.trashItem` 而不是 `rm`，误删能从回收站捞回；目录一律拒删（`statSync().isDirectory()` 直接返回「目录不支持在这里删除」），避免一次点掉整棵树
-
-* **抽屉的第二个参数是纯文本**：`openUtil(标题, 副标题, 正文 HTML)`——副标题写进 `textContent`，正文才写 `innerHTML`。把 HTML 放到第二位会被当文字原样显示（之前文件预览就是这样，整段 `pv-imgwrap` 加 base64 直接铺在抽屉里）
-
-* **按包名抓日志为什么不用客户端过滤**：`logcat` 不认包名，只能给 pid。用 `--pid` 让设备端就只回这个进程的行，比先抓全量再在界面里筛更省（噪声不会把 8000 行环形缓冲顶掉）；代价是 pid 会变，所以另起一个 2 秒轮询盯着 `pidof`，进程重启就换 pid 重挂，旧流的迟到事件靠 `token` 丢掉（否则旧流的 close 会把按钮状态改回去）
-
-* **指定包名但不许回退成全量**：以前应用没运行时会提示「改为抓全部日志」，结果满屏都是系统进程的噪声，看着像"没过滤"。现在没 pid 就停在等待态，一行都不显示，等进程出现才开抓——有就有，没就没
-
-* **改 AVD 硬件只动 `config.ini` 文本，不碰磁盘镜像**：`patchIni()` 按 `key=` 逐行替换，没写过的键追加到末尾，注释和其它键一字不动；写之前拷一份 `config.ini.adbm.bak`。这样即使写错也能手改回去，而且不会像「删了重建 AVD」那样丢数据。改完必须重启才生效——模拟器只在启动时读一次配置
-
-* **UI 状态只记用户的选择**：面板折叠、上次标签页这类偏好用 `localStorage` 存，自检脚本跑完会清掉，不会把「展开态」留在机器上误导下次启动
-
-
+* **只用原生 `adb.exe`**：所有能力都是 adb 命令 + 输出解析，没有第三方 Android 库，没有 native 编译。
+* **全应用只认一个 adb**：顺序是「手动指定 → 环境变量 `ADB_PATH` → 系统 PATH 里所有 adb → 常见 SDK 目录 → 随包 `resources/platform-tools` 兜底」，第一个存在的生效。系统装了 adb 就用系统的，没装才用内置那份。
+* **投屏默认截图流**：每帧一次 `screencap`，本机模拟器约 2 帧/秒、USB 真机 3–6 帧/秒、无线 1–2 帧/秒。够点按钮和看界面变化，滑动会有拖影。单帧 PNG 1–2MB，所以帧落地到 `%TEMP%\adbtool-mirror\`，页面通过 `asset://` 加载，不把 base64 塞进 IPC。
+* **scrcpy 画面嵌进主窗口**：scrcpy 以独立进程启动，再由常驻的 PowerShell + C# 助手（`SetParent`）把它的窗口挂成主窗口的子窗口，切页/缩放时跟着挪或先藏起来。这里必须用常驻助手进程而不是每次起一个：`SetParent` 之后同一会话里才能持续改样式与位置。
+* **全局快捷键**：专用线程 `RegisterHotKey` + `PeekMessage` 收 `WM_HOTKEY`，改键走 mpsc 通知线程重注册，不需要重启程序。
+* **托盘**：Tauri 的 `tray-icon`，菜单里最多列 10 台设备，点设备切换当前操作目标。
+* **文件列目录必须带尾部 `/`**：Android toybox 的 `ls` 对符号链接（`/sdcard → /storage/self/primary`）只在带斜杠时才展开目录内容。
+* **`input text` 只支持 ASCII**：中文只能走手机输入法或先贴到手机剪贴板。
+* **`dumpsys package` 不含应用名**（国产 ROM 实测）：必须解析 APK —— 只读 APK 关键段（`AndroidManifest.xml` + `resources.arsc` + 图标）拼一个临时小包交给 aapt2，结构不标准时回退全量 `adb pull`。
+* **上传逐个拼全路径**：只把目标目录交给 `adb push` 时，设备端（Android 16 的 FUSE + adb 37）会把较长的文件名截短，`.png` 这类扩展名会跟着丢掉；改成 `目录/文件名` 显式传入才稳定保留原名。
+* **按包名抓日志不用客户端过滤**：`logcat` 不认包名只能给 pid，用 `--pid` 让设备端只回这个进程的行；pid 会变，所以另起 2 秒轮询盯着 `pidof`，进程重启就换 pid 重挂，旧流迟到事件靠 `token` 丢掉。
+* **改 AVD 硬件只动 `config.ini` 文本**：按 `key=` 逐行替换，没写过的键追加到末尾，写前留一份 `config.ini.adbm.bak`，不碰磁盘镜像。改完要重启模拟器才生效。
+* **本机删除走回收站**：`trash` 而不是 `rm`，目录一律拒删，避免一次点掉整棵树。
 
 ***
 
 ## 四、目录结构
 
-
-
 ```
-AdbManager/
-├─ src/
-│  ├─ main/
-│  │  ├─ index.js      窗口、设备轮询、无线自动重连、系统托盘桥接、自检
-│  │  ├─ tray.js       Windows 系统托盘（右键设备切换 / 显示窗口 / 设置 / 退出）
-│  │  ├─ adb.js        adb.exe 调用层（设备/应用/文件/性能/Logcat/投屏/录屏/压测/UI 层级）
-│  │  ├─ appmeta.js    应用中文名与图标（aapt2 + 只读 APK 关键段 + 本地缓存）
-│  │  ├─ emulator.js   模拟器（AVD）发现、启停、删除、按设备定义新建 AVD
-│  │  ├─ sdk.js        SDK 组件：直连 Google 仓库清单下载、sha1 校验、解压落盘
-│  │  ├─ transfer.js   上传/下载队列（并发、进度、取消、重试）
-│  │  ├─ scrcpy.js     scrcpy 定位/版本识别/下载校验/参数拼装/启动
-│  │  ├─ scrcpyWin.js  把 scrcpy 的窗口嵌进主窗口（常驻 PowerShell + Win32，无原生模块）
-│  │  ├─ toolchain.js  adb 选用（手动 / ADB_PATH / PATH / SDK / 随包兜底）
-│  │  ├─ ps.js        PowerShell 可执行路径（多架构兜底）
-│  │  ├─ update.js     检查 GitHub release 有没有新版本、便携版下载应用
-│  │  ├─ selfReplace.js 便携版「一键原地替换」的 VBS 生成（wscript 脱离主进程）
-│  │  ├─ ipc.js        渲染进程与主进程的接口
-│  │  ├─ devReload.js  开发版热重载（renderer 刷新 / main·preload 重启；打包版不启用）
-│  │  ├─ globalHotkey.js 全局快捷键（托盘后台唤起窗口 / 截图 / 刷新设备）
-│  │  └─ store.js      配置与已保存无线设备（JSON 持久化）
-│  ├─ preload/index.js contextBridge 安全桥
-│  └─ renderer/        界面（原生 HTML/CSS/JS，无构建步骤）
+rust-adbm/
+├─ Cargo.toml                 workspace（adbm-core / adbm-app）
+├─ build.ps1                  一键编译 / 打包
+├─ crates/
+│  ├─ adbm-core/              业务逻辑（无 GUI 依赖）
+│  │  └─ src/
+│  │     ├─ adb/              devices / info / wireless / apps / files / perf /
+│  │     │                    screen / misc / report / residue（模拟器残留清理）
+│  │     ├─ runner.rs         adb 进程调用、超时、命令日志
+│  │     ├─ toolchain.rs      adb 选用与候选列表
+│  │     ├─ appmeta.rs        应用中文名与图标（aapt2 + 只读 APK 关键段 + 缓存）
+│  │     ├─ emulator.rs       AVD 发现、启停、删除、硬件调整、按设备定义新建
+│  │     ├─ sdk_repo.rs       SDK 组件：仓库清单、sha1 校验、解压落盘
+│  │     ├─ transfer.rs       上传/下载队列（并发、进度、取消、重试）
+│  │     ├─ scrcpy.rs         定位 / 版本识别 / 下载校验 / 参数拼装 / 启动
+│  │     ├─ update.rs          检查新版本、下载、便携版原地替换
+│  │     ├─ store.rs           配置与已保存无线设备（JSON 持久化）
+│  │     └─ paths.rs           各输出目录、（文件名时间戳、体积格式化）
+│  └─ adbm-app/               Tauri 2 外壳
+│     ├─ tauri.conf.json      窗口 / 资源 / 打包配置
+│     ├─ capabilities/        权限清单
+│     ├─ src/
+│     │  ├─ main.rs           入口、invoke 命令、事件接线
+│     │  ├─ state.rs          App 状态（store / adb / logcat / 托盘 / 热键 / 嵌入）
+│     │  ├─ dispatch/         164 个 channel 的分派：system / media / perf / screen / tools
+│     │  ├─ host.rs           对话框、ShellExecute、截图目录、logcat 流
+│     │  ├─ hotkey.rs         全局快捷键
+│     │  ├─ tray.rs           系统托盘
+│     │  ├─ actions.rs        设备轮询、断线退避重连、托盘/热键动作
+│     │  └─ embed.rs          scrcpy 子窗口嵌入（常驻 PowerShell + Win32）
+│     └─ ui/                  界面（index.html / styles.css / app.js / api.js）
 ├─ resources/
-│  ├─ platform-tools/adb.exe   随包 adb
-│  ├─ aapt2/aapt2.exe          随包 aapt2（解析应用名/图标/APK 元信息）
-│  ├─ device-profiles.json     随包设备定义（33 台手机/平板/电视，建 AVD 用）
-│  └─ scrcpy/                  随包 scrcpy v5.1（已剔除自带 adb，约 17 MB）
-├─ scripts/            联调与自检脚本（见下）、devices-export.js（从 sdklib.jar 导出设备定义）
-├─ .github/workflows/release-windows.yml   推 tag 出 Windows 安装包
-├─ adbm.bat            菜单式启动脚本（GBK）
-└─ package.json
+│  ├─ platform-tools/adb.exe  随包 adb
+│  ├─ aapt2/aapt2.exe         随包 aapt2
+│  ├─ device-profiles.json    随包设备定义（33 台手机/平板/电视，建 AVD 用）
+│  └─ scrcpy/                 随包 scrcpy（已剔除自带 adb）
+└─ docs/adbm-feature-spec.md   功能档案：164 个 IPC 清单、模块要点、历史踩坑结论
 ```
-
-
 
 ***
 
 ## 五、已知限制
 
-
-
-* **应用列表默认只有包名**，中文名与图标要按需读设备上的 APK：小包几秒，上百 MB 的系统包在无线链路上要几十秒到几分钟。解析过的一律进本地缓存，第二次秒出
-
-* 首次进应用页，版本名要等一次 `dumpsys package packages`（vivo 实测 12 秒），期间列表已可用
-
-* 无线链路慢时截图 5–10 秒（1080×2400、USB 约 1 秒）
-
-* 投屏是截图流，滑动拖影明显；要流畅就点工具栏的 scrcpy 图标 → 「用 scrcpy 投屏」，画面会接进同一页
-
-* scrcpy 的窗口靠 Win32 `SetParent` 塞进主窗口：多显示器、超宽屏下位置偶尔要拖一下窗口才对齐；嵌进去后画面只能看和操作，不能单独拖动/缩放那块区域
-
-* **嵌进去的 scrcpy 窗口里是箭头，不是手型**：那支箭头是 scrcpy 自己（SDL）在它自己的进程里画的，鼠标每动一下它就重设一遍，外部 `SetCursor` 会被立刻盖掉（实测：从进程外调 `SetCursor(IDC_HAND)` 完全不生效，连桌面空白处也改不动）。要在这块区域出手型只能往 scrcpy 进程里注入钩子，代价和崩溃风险都不划算，所以只有本工具自己的投屏区域（截图流、画面四周留白）是手型
-
-* 手机 → 电脑剪贴板需要 root 或装辅助 App，没做
-
-* 修改分辨率 / DPI、禁用系统应用、清除数据不可逆，界面有二次确认，仍请自行确认设备可恢复
-
-* 文件页删除是 `rm -rf`，`/`、`/sdcard`、`/data`、`/system` 等根目录在白名单里被拒，其它目录删了找不回来
-
-* Monkey 会真的乱点，建议只对测试包跑
-
-* Flutter / 游戏自绘界面在 UI 层级里只有一层容器，属正常
-
-* 模拟器页现在能直接新建 AVD，但**系统镜像不在自建下载器范围内**（一个镜像动辄 1 GB，且要跟 ARM/x86、Google APIs/Play 组合挑），本机一个 x86/x86_64 镜像都没有时只能去 Android Studio 装；删除 AVD 会连磁盘镜像一起删，不可恢复
-
-* 模拟器启动依赖所选的 SDK 里有 `emulator\emulator.exe`；没有 SDK 时列表能读出来但启动按钮不可用
-
-* 未做代码签名，首次运行 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行
-
-* 便携版单文件约 109 MB（Electron 运行时为主），首次解包 2–4 秒
-
-
+* **应用列表默认只有包名**，中文名与图标要按需读设备上的 APK：小包几秒，上百 MB 的系统包在无线链路上要几十秒到几分钟。解析过的一律进本地缓存，第二次秒出。
+* 首次进应用页，版本名要等一次 `dumpsys package packages`（vivo 实测 12 秒），期间列表已可用。
+* 无线链路慢时截图 5–10 秒（1080×2400、USB 约 1 秒）。
+* 投屏是截图流，滑动拖影明显；要流畅就用 scrcpy 投屏。
+* scrcpy 的窗口靠 Win32 `SetParent` 塞进主窗口：多显示器、超宽屏下位置偶尔要拖一下窗口才对齐；嵌进去后画面只能看和操作，不能单独拖动/缩放那块区域。
+* **嵌进去的 scrcpy 窗口里是箭头，不是手型**：那支箭头是 scrcpy 自己（SDL）画的，鼠标每动一下它就重设一遍，外部 `SetCursor` 会被立刻盖掉。只有本工具自己的投屏区域是手型。
+* 手机 → 电脑剪贴板需要 root 或装辅助 App，没做。
+* 修改分辨率 / DPI、禁用系统应用、清除数据不可逆，界面有二次确认。
+* 文件页删除是 `rm -rf`，`/`、`/sdcard`、`/data`、`/system` 等根目录在白名单里被拒，其它目录删了找不回来。
+* Monkey 会真的乱点，建议只对测试包跑。
+* Flutter / 游戏自绘界面在 UI 层级里只有一层容器，属正常。
+* 模拟器页能直接新建 AVD，但**系统镜像不在自建下载器范围内**（一个镜像动辄 1 GB，且要跟 ARM/x86、Google APIs/Play 组合挑）；删除 AVD 会连磁盘镜像一起删，不可恢复。
+* 未做代码签名，首次运行 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行。
 
 ***
 
 ## 六、开发与自检
 
-所有自检脚本都直接跑 adb 层，不需要开界面；界面级检查用 `ADBTOOL_SMOKE` / `ADBTOOL_SELFTEST`（应用是单实例，跑之前先杀残留进程）。
+```powershell
+# 只查类型，不出二进制
+cargo check --workspace
 
+# 编译外壳
+cargo build -p adbm-app
 
-
+# 编译 + 打包
+.\build.ps1 -Mode release
 ```
-# 界面级：跑各页并截图到 %TEMP%，日志 %TEMP%\adbtool-smoke.log（约 5-6 分钟）
-Get-Process electron -EA SilentlyContinue | Stop-Process -Force
-$env:ADBTOOL_SMOKE='1'
-& .\node_modules\electron\dist\electron.exe .
 
-# 定向自检：左侧栏/投屏/录屏/压测/UI 层级/存储/电池/开关/报告/预览，约 1 分钟
-# 日志 %TEMP%\adbtool-selftest.log，另出 %TEMP%\adbtool-st-*.png
-$env:ADBTOOL_SELFTEST='1'
-& .\node_modules\electron\dist\electron.exe .
-# 追加 $env:ADBTOOL_CLEAN='1' 会顺带执行「清理离线设备」
+### 界面联调
 
-# 只看模拟器页：SDK 识别 / AVD 列表 / 右键菜单，约 10 秒
-# 日志 %TEMP%\adbtool-emucheck.log，截图 %TEMP%\adbtool-st-emus.png
-$env:ADBTOOL_EMUCHECK='1'
-& .\node_modules\electron\dist\electron.exe .
-# 追加 $env:ADBTOOL_EMUBOOT='1' 会真点一次「启动」，验证无窗口启动后自动切到投屏页
-# （截图 %TEMP%\adbtool-st-emu-mirror.png，需 2 分钟左右）
+开发版带 WebView2 远程调试端口，可以直接用 DevTools 协议看控制台、点按钮、取页面截图：
 
-# 只看文件页：上传后自动刷新 / 落盘保留扩展名 / 重命名弹窗 / 本机行拖到手机栏 /
-# 双击目录进入 / 悬停缩略图 / 本机删除（文件进回收站、目录拒删）/ 常用位置标签 /
-# 应用列表「⋯」跟踪性能 / 跟踪日志 / 手机预览抽屉 / scrcpy 图标与设置抽屉（不联网），约 55 秒
-# 日志 %TEMP%\adbtool-fscheck.log，截图 %TEMP%\adbtool-st-fs.png
-# （会在手机上建 /sdcard/adbtool-fscheck 当试验目录，跑完可自行删；
-#   跟踪那一步会启动列表里第一个应用，中途会自己停掉）
-$env:ADBTOOL_FSCHECK='1'
-& .\node_modules\electron\dist\electron.exe .
-
-# 命令行验模拟器数据层（不开界面）
-node scripts\check-emu.js                       # 列 SDK 与 AVD
-node scripts\check-emu.js --start Pixel_6       # 后台（-no-window）启动并等 adb 认出
-node scripts\check-emu.js --start Pixel_6 --window   # 带模拟器窗口启动
-node scripts\check-emu.js --stop Pixel_6
-
-# 排查「启动模拟器弹命令行窗口」：对比几种拉起方式，跑完用 Get-Process 看有没有可见窗口
-node scripts\probe-emu-window.js vbs        # 隐藏控制台（当前实现）
-node scripts\probe-emu-window.js attach     # 直接 spawn + windowsHide（会弹）
-node scripts\probe-emu-window.js detached   # detached + windowsHide（会弹）
-node scripts\probe-emu-window.js ps         # PowerShell -WindowStyle Hidden
-
-# 数据解析
-node scripts\probe.js
-
-# 安装链路（用已装应用覆盖安装，别拿陌生 apk 试）
-node scripts\test-install.js "C:\path\to\some.apk"
-
-# 文件管理（列表解析 / 上传 / 下载 / 新建 / 重命名 / 删除，临时目录用完自删）
-node scripts\test-fs.js
-
-# 应用名/图标解析（默认拿蓝牙小包试，可指定包名与序列号）
-node scripts\test-appmeta.js [包名] [序列号]
-node scripts\debug-appmeta.js [包名]      # 卡住时逐段打印快路径失败点
-
-# 投屏取帧 / 文件预览（单点验证，不开界面）
-node scripts\check-mirror.js
-node scripts\check-preview.js
+```powershell
+$env:ADBM_RESOURCES = "$PWD\resources"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222 --remote-allow-origins=*"
+.\target\debug\adbm-app.exe
+# 另开一个终端： http://127.0.0.1:9222/json
 ```
+
+### 手工回归清单
+
+接一台真机（USB 或无线）后按顺序过一遍，覆盖十个页面与后台能力：
+
+1. 概览：型号/系统/电量/存储正确；截图、刷新、重启、转无线可用
+2. 应用：列表秒出、三档筛选、补全名称有进度、安装 APK、导出、强停、卸载
+3. 文件：手机与本机双栏都能列目录、上传下载、重命名、删除（本机进回收站）
+4. 投屏：截图流能出画面、点按/滑动/硬键生效；scrcpy 投屏画面嵌进页面、切页自动挪位
+5. 性能：采样曲线刷新、进程 Top、崩溃/ANR 列表、环境报告能生成
+6. 截图：一键截图落地到 `图片\ADB手机管家`、缩略图列表、删除
+7. Logcat：抓取有流、按包名只出该进程、导出、暂停
+8. 终端：常用命令预置能用、自定义命令保存后可用
+9. 工具：录屏开始/停止后文件落地、Monkey 有日志、UI 层级、存储 Top、电池详情、快捷开关
+10. 模拟器：AVD 列表、硬件调整（改完重启生效）、后台启动后自动切到投屏页
+11. 托盘：右键切设备、显示窗口、设置、退出；关闭窗口时缩到托盘
+12. 全局快捷键：`Ctrl+Alt+H/S/R` 显示窗口 / 截图 / 刷新设备

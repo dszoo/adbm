@@ -345,8 +345,10 @@ pub fn handle(app: &Arc<App>, ch: &str, a: &Args) -> Option<R> {
 }
 
 /// 给外部（如快捷键动作）复用的常量
+#[allow(dead_code)]
 pub const HIDDEN_WINDOW_HINT: &str = "窗口隐藏到托盘后，用托盘图标或快捷键唤回";
 
+#[allow(dead_code)]
 pub fn _warm_shot_dir(app: &Arc<App>) {
     let _ = paths::ensure_dir(&host::shot_dir(app));
     let _ = RunOpts::t(1000).quiet();

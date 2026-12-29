@@ -3,7 +3,7 @@
 use adbm_core::runner::Adb;
 use adbm_core::store::Store;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -12,7 +12,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub struct Logcat {
     pub child: Child,
+    #[allow(dead_code)]
     pub token: Value,
+    #[allow(dead_code)]
     pub serial: String,
 }
 
@@ -27,6 +29,7 @@ pub struct App {
     pub hotkeys: Mutex<crate::hotkey::State>,
     pub embed: Mutex<Option<crate::embed::Host>>,
     pub quitting: AtomicBool,
+    #[allow(dead_code)]
     pub scrcpy_tick: AtomicU64,
 }
 
@@ -67,10 +70,6 @@ impl App {
         self.emit("notify", json!({"text": text, "type": kind}));
     }
 
-    pub fn settings(&self) -> Map<String, Value> {
-        self.store.settings()
-    }
-
     pub fn tray_enabled(&self) -> bool {
         self.tray_enabled.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -85,13 +84,5 @@ impl App {
             let _ = w.unminimize();
             let _ = w.set_focus();
         }
-    }
-}
-
-/// 统一信封：和原来 Electron 的 ok()/fail() 完全一致
-pub fn ok(data: impl Serialize) -> Value {
-    match serde_json::to_value(data) {
-        Ok(v) => json!({"ok": true, "data": v}),
-        Err(e) => json!({"ok": false, "error": e.to_string()}),
     }
 }

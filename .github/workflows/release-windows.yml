@@ -1,0 +1,57 @@
+name: release-windows
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust（GNU 工具链，免 MSVC）
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: tauri-cli
+        run: cargo install tauri-cli --locked
+
+      - name: 打包（NSIS 安装包 + release exe）
+        run: cargo tauri build --bundles nsis
+
+      - name: 免安装 zip
+        shell: pwsh
+        run: |
+          $stage = "target/portable"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target/release/adbm-app.exe" "$stage/ADB手机管家.exe"
+          Copy-Item "resources" "$stage/resources" -Recurse
+          Compress-Archive -Path "$stage/*" -DestinationPath "target/ADB手机管家-便携版.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adbm-windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/ADB手机管家-便携版.zip
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: false
+          files: |
+            target/release/bundle/nsis/*.exe
+            target/ADB手机管家-便携版.zip

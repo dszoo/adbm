@@ -6,7 +6,6 @@ use serde_json::json;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
 
 pub fn build_menu(app: &Arc<App>, devices: &[Device]) -> tauri::Result<Menu<tauri::Wry>> {
     let h = app.handle.clone();

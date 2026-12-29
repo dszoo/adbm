@@ -1,12 +1,11 @@
 //! 宿主侧能力：文件对话框、打开/定位、截图目录、缩略图、logcat 流。
 
-use crate::state::{ok, App};
+use crate::state::App;
 use adbm_core::paths;
 use adbm_core::runner::{spawn_stream, RunOpts};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------- 对话框

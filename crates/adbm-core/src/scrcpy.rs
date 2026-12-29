@@ -12,7 +12,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-const REPO: &str = "Genymobile/scrcpy";
 const LATEST_API: &str = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest";
 const BUILTIN_MIRRORS: [&str; 3] = ["", "https://ghfast.top/", "https://gh-proxy.com/"];
 
@@ -530,12 +529,6 @@ fn mirror_chain(settings: &serde_json::Map<String, Value>) -> Vec<String> {
     list
 }
 
-fn agent() -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new();
-    builder = builder.timeout(std::time::Duration::from_secs(30));
-    builder.build()
-}
-
 fn http_get(url: &str, accept_json: bool, timeout_s: u64) -> Result<(Vec<u8>, Option<u64>), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(timeout_s))
@@ -672,7 +665,7 @@ fn download_file(
                     got += n as u64;
                     if last_at.elapsed().as_millis() > 200 {
                         last_at = std::time::Instant::now();
-                        emit(json!({"phase": "download", "got": got, "total": total, "pct": if total > 0 { (got * 100 / total) } else { 0 }}));
+                        emit(json!({"phase": "download", "got": got, "total": total, "pct": if total > 0 { got * 100 / total } else { 0 }}));
                     }
                 }
                 return Ok(got);

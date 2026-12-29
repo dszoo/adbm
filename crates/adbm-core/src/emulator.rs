@@ -290,7 +290,7 @@ pub fn list(adb: &Adb, store: &Store) -> AvdList {
                 continue;
             }
             let name = f.trim_end_matches(".ini").trim_end_matches(".INI").to_string();
-            if let Ok(mut a) = read_avd(&name) {
+            if let Ok(a) = read_avd(&name) {
                 avds.push(a);
             }
         }

@@ -237,10 +237,6 @@ pub fn hide(app: &Arc<App>) -> bool {
     with_host(app, |host| host.send("hide"))
 }
 
-pub fn detach(app: &Arc<App>) -> bool {
-    with_host(app, |host| host.send("detach"))
-}
-
 /// 启动时预热：Add-Type 编译约 4~5 秒，放到后台先跑掉
 pub fn warm(app: &Arc<App>) {
     let a = app.clone();
