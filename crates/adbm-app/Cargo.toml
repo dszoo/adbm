@@ -3,6 +3,7 @@ name = "adbm-app"
 version = "2.0.0"
 edition = "2021"
 description = "ADB 手机管家 · Tauri 2 外壳（Rust 后端 + 原 HTML/JS 前端）"
+license = "MIT"
 default-run = "adbm-app"
 
 [build-dependencies]
