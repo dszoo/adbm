@@ -214,12 +214,28 @@ fn cache_get(pkg: &str, vc: &str) -> Option<NameInfo> {
         return None;
     }
     let label = it.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let icon_name = it.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let mut icon_name = it.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // 旧缓存里的图标没做过白底处理：就地升一次级（不用回设备重拉 APK）
+    if !icon_name.is_empty() && !icon_name.contains(&format!("@{}.png", ICON_REV)) {
+        let dir = paths::app_cache_dir();
+        if let Ok(buf) = std::fs::read(dir.join(&icon_name)) {
+            if let Some(name) = save_icon(&dir, pkg, &stored_vc, &buf) {
+                icon_name = name;
+                let mut idx = load_index();
+                if let Some(Value::Object(o)) = idx.get_mut(pkg) {
+                    o.insert("icon".into(), json!(icon_name));
+                    save_index(&idx);
+                }
+            }
+        }
+    }
     if icon_name.is_empty() {
         return if label.is_empty() { None } else { Some(NameInfo { label, icon: String::new(), vc: stored_vc }) };
     }
     let icon_path = paths::app_cache_dir().join(&icon_name);
-    if !icon_path.exists() {
+    // 缓存里躺着的要不是图片（旧版本把 XML 资源也当图标存了），当没有图标，等下次解析重来
+    let is_image = std::fs::read(&icon_path).map(|b| looks_like_image(&b)).unwrap_or(false);
+    if !is_image {
         return if label.is_empty() { None } else { Some(NameInfo { label, icon: String::new(), vc: stored_vc }) };
     }
     Some(NameInfo { label, icon: icon_path.display().to_string(), vc: stored_vc })
@@ -664,10 +680,9 @@ pub fn resolve(adb: &Adb, serial: &str, pkg: &str, vc: &str, say: ProgressFn) ->
     let mut icon_file = String::new();
     if let Some(buf) = icon_buf {
         if buf.len() > 100 {
-            let name = format!("{}@{}.png", pkg, if vc.is_empty() { "0" } else { vc });
             let dir = paths::app_cache_dir();
             let _ = std::fs::create_dir_all(&dir);
-            if std::fs::write(dir.join(&name), &buf).is_ok() {
+            if let Some(name) = save_icon(&dir, pkg, &vc, &buf) {
                 icon_file = name;
             }
         }
@@ -697,6 +712,105 @@ pub fn icon_data_url(path: &str) -> String {
         Ok(buf) => format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(buf)),
         Err(_) => String::new(),
     }
+}
+
+// ---------------------------------------------------------------- 图标去白底
+
+/// 图标缓存版本：处理逻辑变了就 +1，旧文件自然失效（不会读到没去白底的老图）
+const ICON_REV: &str = "2";
+
+/// 从四角往里灌水，把与边缘连通的纯白/近白像素抠成透明。
+/// 国产 ROM 的 launcher 图标常把透明圆角图标裱在白色方块上（尤其是老式 mipmap），
+/// 直接显示就是四个白角。只处理与边缘连通的区域，图标内部的白色部分不会被动。
+fn strip_white_bg(buf: &[u8]) -> Option<Vec<u8>> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(buf));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = dec.read_info().ok()?;
+    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut raw).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    let (w, h) = (info.width as usize, info.height as usize);
+    if w < 8 || h < 8 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let mut px = raw[..info.buffer_size()].to_vec();
+
+    // 近白判定：三通道都很亮，且彼此接近（避免把浅黄、浅蓝的图标底色抠掉）
+    let near_white = |p: &[u8]| -> bool {
+        let (r, g, b, a) = (p[0] as i32, p[1] as i32, p[2] as i32, p[3] as i32);
+        a > 0 && r >= 232 && g >= 232 && b >= 232 && (r - b).abs() <= 14 && (r - g).abs() <= 14
+    };
+
+    let mut stack: Vec<usize> = Vec::new();
+    for x in 0..w {
+        stack.push(x);
+        stack.push((h - 1) * w + x);
+    }
+    for y in 0..h {
+        stack.push(y * w);
+        stack.push(y * w + w - 1);
+    }
+    let mut hit = 0usize;
+    let mut seen = vec![false; w * h];
+    while let Some(i) = stack.pop() {
+        if i >= w * h || seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        let off = i * 4;
+        if !near_white(&px[off..off + 4]) {
+            continue;
+        }
+        px[off + 3] = 0; // 透明
+        hit += 1;
+        let x = i % w;
+        let y = i / w;
+        if x > 0 { stack.push(i - 1) }
+        if x + 1 < w { stack.push(i + 1) }
+        if y > 0 { stack.push(i - w) }
+        if y + 1 < h { stack.push(i + w) }
+    }
+    // 白底占比太小说明本来就是透明图标，别折腾（重新编码也有损）
+    if hit * 100 < w * h * 3 {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(buf.len());
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(&px).ok()?;
+    }
+    Some(out)
+}
+
+/// aapt 报的 application-icon 有时指向 XML 资源（自适应图标、着色 drawable），不是位图；
+/// 位图里也可能是 WebP / JPEG 顶着 .png 的名字（浏览器能直接显示，所以都放行）
+fn looks_like_image(buf: &[u8]) -> bool {
+    (buf.len() > 12 && buf.starts_with(b"\x89PNG\r\n\x1a\n"))
+        || (buf.len() > 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WEBP")
+        || (buf.len() > 4 && buf.starts_with(&[0xFF, 0xD8, 0xFF]))
+        || (buf.len() > 6 && (buf.starts_with(b"GIF87a") || buf.starts_with(b"GIF89a")))
+        || (buf.len() > 4 && buf.starts_with(b"BM"))
+}
+
+/// 写图标缓存：PNG 顺手去白底，其它位图原样存
+fn save_icon(dir: &Path, pkg: &str, vc: &str, buf: &[u8]) -> Option<String> {
+    if !looks_like_image(buf) {
+        return None;
+    }
+    let name = format!("{}@{}@{}.png", pkg, if vc.is_empty() { "0" } else { vc }, ICON_REV);
+    let data = strip_white_bg(buf).unwrap_or_else(|| buf.to_vec());
+    if std::fs::write(dir.join(&name), data).is_err() {
+        return None;
+    }
+    // 清掉旧版本同名（不带 @2 的）缓存，别让 app-cache 里越堆越多
+    let _ = std::fs::remove_file(dir.join(format!("{}@{}.png", pkg, if vc.is_empty() { "0" } else { vc })));
+    Some(name)
 }
 
 /// 整张名字缓存表：pkg → { label, icon, vc }（图标给绝对路径，渲染层自己转 asset URL）

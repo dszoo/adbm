@@ -39,6 +39,7 @@ jobs:
           $stage = "target/portable"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item "target/release/adbm-app.exe" "$stage/ADB手机管家.exe"
+          Copy-Item "target/release/WebView2Loader.dll" "$stage/WebView2Loader.dll"
           Copy-Item "resources" "$stage/resources" -Recurse
           Compress-Archive -Path "$stage/*" -DestinationPath "target/ADB手机管家-便携版.zip"
 

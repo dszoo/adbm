@@ -436,14 +436,21 @@ pub struct UiDump {
     pub nodes: Vec<UiNode>,
     pub total: usize,
 }
-
 pub fn ui_dump(adb: &Adb, serial: &str) -> Result<UiDump, String> {
     let remote = "/sdcard/adbtool-ui.xml";
     let mut xml = String::new();
     // uiautomator 偶发空转（界面在动画 / 刚启动），重试三次
     for i in 0..3 {
         let _ = adb.shell(serial, &format!("uiautomator dump --compressed {} 2>&1", remote), RunOpts::t(30_000));
-        let r = adb.shell(serial, &format!("cat {} 2>/dev/null; rm -f {}", remote, remote), RunOpts::t(20_000));
+        // 有的 ROM（vivo / 部分 Android 14）不认指定路径，固定往 /sdcard/window_dump.xml 写，两个都收一遍再删
+        let r = adb.shell(
+            serial,
+            &format!(
+                "cat {} 2>/dev/null; rm -f {}; if [ -s /sdcard/window_dump.xml ]; then cat /sdcard/window_dump.xml; rm -f /sdcard/window_dump.xml; fi",
+                remote, remote
+            ),
+            RunOpts::t(20_000),
+        );
         xml = r.stdout.trim().to_string();
         if xml.starts_with("<?xml") || xml.starts_with("<hierarchy") {
             break;
@@ -466,4 +473,21 @@ pub fn ui_dump(adb: &Adb, serial: &str) -> Result<UiDump, String> {
         nodes: nodes.into_iter().take(800).collect(),
         total,
     })
+}
+
+/// 清掉本工具在设备上留下的临时文件：截图、录屏、UI dump、诊断小文件。
+/// 正常流程每步都会自己删，这条是兜底——上次异常退出、录屏中途关程序之类留下的东西。
+pub fn sweep_residue(adb: &Adb, serial: &str) -> String {
+    const CMD: &str = concat!(
+        "rm -f /sdcard/adbtool-*.mp4 /sdcard/adbtool-shot.png /sdcard/adbtool-ui.xml ",
+        "/sdcard/window_dump.xml /sdcard/adbtool-*.xml /data/local/tmp/adbtool-* 2>/dev/null; ",
+        "if ls /sdcard/adbtool-* /sdcard/window_dump.xml >/dev/null 2>&1; then echo left; else echo clean; fi"
+    );
+    let r = adb.shell(serial, CMD, RunOpts::t(15_000).quiet());
+    let out = r.stdout.trim().to_string();
+    if out.contains("clean") {
+        "clean".to_string()
+    } else {
+        out
+    }
 }

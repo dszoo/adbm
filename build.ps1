@@ -117,6 +117,13 @@ if ($Zip) {
   New-Item -ItemType Directory -Path $stage | Out-Null
   Copy-Item $exe (Join-Path $stage 'ADB手机管家.exe')
   Copy-Item (Join-Path $root 'resources') (Join-Path $stage 'resources') -Recurse
+  # WebView2Loader.dll 必须跟 exe 放一起，否则在没有 WebView2 SDK 的机器上直接报「找不到 WebView2Loader.dll」
+  $loader = Join-Path $root 'target\release\WebView2Loader.dll'
+  if (Test-Path $loader) {
+    Copy-Item $loader (Join-Path $stage 'WebView2Loader.dll')
+  } else {
+    Write-Host "[warn] 没找到 $loader，便携包里会缺 WebView2Loader.dll" -ForegroundColor Yellow
+  }
   $zipPath = Join-Path $root 'target\ADB手机管家-便携版.zip'
   if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
   Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath

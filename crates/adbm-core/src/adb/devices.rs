@@ -454,6 +454,7 @@ pub fn diagnose(adb: &Adb, manual: &str, bundled_dir: &std::path::Path) -> Diag 
             },
             if r.ok { "" } else { "可能是存储权限或空间不足" },
         );
+        let _ = adb.shell(&d.serial, "rm -f /data/local/tmp/adbtool-diag.txt", RunOpts::t(8_000).quiet());
     }
 
     Diag { checks, at: chrono::Local::now().timestamp_millis() }

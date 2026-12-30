@@ -349,6 +349,8 @@ cargo run -p adbm-app
 * 事件走一条单播：Rust 端全部 `emit('adbm:event', { channel, payload })`，`api.js` 再按 channel 分发给订阅者（`devices:changed`、`appmeta:progress`、`logcat:data`、`scrcpy:stats`、`xf:update` 等 13 个）。
 * 本地图片用 `asset://` 协议而不是 `file://`：应用图标、截图、投屏帧都用 `convertFileSrc()` 过一遍，`assetProtocol.scope` 放开到 `**`。
 * 拖拽安装 APK：Tauri 会拦住 DOM 的 drop 事件，所以由 `onDragDropEvent` 拿到原生路径，再用 `elementFromPoint` 在落点元素上合成 `dragenter/dragover/drop`，路径塞进 `window.__adbm.pendingDropPaths` 供原有逻辑读取（拖拽安装 / 上传 / 本机列表拖放四条路径全部复用同一套前端逻辑）。
+* 文件管理「本机栏 ↔ 手机栏」之间的拖拽不用 HTML5 drag，改成 `pointerdown/move/up` 自己实现：开了原生拖拽后 WebView2 不再派发 `dragstart/dragover/drop`，指针事件则不受影响。按住行移动 6px 起拖，显示跟随鼠标的计数浮标，悬停到目标栏/目录行实时高亮，松手按落点目录调上传/下载；没连手机时起拖就提示并取消。
+* 应用图标去白边：缓存的图标按「从四角灌水去掉与边缘连通的近白像素」处理一次（`appmeta.rs::strip_white_bg`），缓存文件名带版本号 `@2`，旧缓存首次读取时就地升级、不用回设备重拉 APK；aapt 给的若是 XML 资源（自适应图标）而不是 PNG 则不落盘。
 
 ### 关键取舍
 

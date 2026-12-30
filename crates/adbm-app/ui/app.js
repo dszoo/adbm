@@ -2850,7 +2850,7 @@ function renderFs() {
           .filter(Boolean)
           .join('\n')
         return (
-          `<div class="${cls}" ${del ? '' : 'draggable="true"'} data-name="${esc(e.name)}" title="${esc(tip)}\n（可拖到左侧本机栏下载）">` +
+          `<div class="${cls}" data-name="${esc(e.name)}" title="${esc(tip)}\n（可拖到左侧本机栏下载）">` +
           `<span class="fs-ico ${kind}">${glyph}</span>` +
           `<span class="fs-name">${esc(e.name)}${e.dir ? '/' : ''}</span>` +
           `<span class="fs-size">${e.dir ? '—' : fmtSize(e.size)}</span>` +
@@ -2981,7 +2981,7 @@ function renderLf() {
         const del = state.lf.deleting.has(e.name)
         const cls = `fs-row lf-row${e.dir ? ' is-dir' : ''}${state.lf.sel.has(e.name) ? ' picked' : ''}${del ? ' deleting' : ''}`
         return (
-          `<div class="${cls}" ${del ? '' : 'draggable="true"'} data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(
+          `<div class="${cls}" data-name="${esc(e.name)}" title="${esc(e.name)}\n${esc(
             e.mtime || ''
           )}\n（可拖到右侧手机栏上传）">` +
           `<span class="fs-ico ${kind}">${glyph}</span>` +
@@ -3826,6 +3826,126 @@ function bindFs() {
     if (!items.length) return
     xfPullFromDevice(items, lfDropDirOf(e.target))
   })
+
+  // ------------------------------------------------------------ 指针拖拽
+  // Tauri（WebView2）开了原生拖拽后，HTML5 的 dragstart/dragover/drop 根本不会送到页面，
+  // 所以两个列表之间的互拖改由鼠标事件自己实现：按住行拖出 6px 就算开始，
+  // 落点用 elementFromPoint 判断，悬停有高亮，松手按落点目录上传 / 下载。
+  let ptr = null
+  let suppressClickUntil = 0
+
+  const ptrClearMarks = () => {
+    $('#fsList').classList.remove('drag-over')
+    lfBox.classList.remove('drag-over')
+    $$('#fsList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+    $$('#lfList .fs-row').forEach((el) => el.classList.remove('drop-on'))
+  }
+
+  const ptrStart = (e, side) => {
+    if (ptr || e.button !== 0) return
+    const row = e.target.closest && e.target.closest('.fs-row')
+    if (!row || row.classList.contains('deleting')) return
+    ptr = { side, x0: e.clientX, y0: e.clientY, row, started: false, payload: null, ghost: null }
+  }
+
+  const ptrMove = (e) => {
+    if (!ptr) return
+    if (!ptr.started) {
+      if (Math.abs(e.clientX - ptr.x0) + Math.abs(e.clientY - ptr.y0) < 6) return
+      const pick = (entries, sel, dir, name) => {
+        const ent = entries.find((x) => x.name === name)
+        if (!ent) return null
+        return sel.has(ent.name) ? entries.filter((x) => sel.has(x.name)) : [ent]
+      }
+      if (ptr.side === 'local') {
+        const picked = pick(state.lf.entries, state.lf.sel, state.lf.path, ptr.row.dataset.name)
+        if (!picked || !picked.length) return (ptr = null)
+        ptr.payload = { paths: picked.map((x) => lfJoin(state.lf.path, x.name)), n: picked.length }
+      } else {
+        const picked = pick(state.fs.entries, state.fs.sel, state.fs.path, ptr.row.dataset.name)
+        if (!picked || !picked.length) return (ptr = null)
+        ptr.payload = { items: picked, n: picked.length }
+      }
+      if (!(state.devices || []).some((d) => d.state === 'device')) {
+        toast('先连接一台手机再拖', 'error')
+        ptr = null
+        return
+      }
+      ptr.started = true
+      const g = document.createElement('div')
+      g.className = 'adbm-drag-ghost'
+      g.textContent = (ptr.side === 'local' ? '上传 ' : '下载 ') + ptr.payload.n + ' 项'
+      document.body.appendChild(g)
+      ptr.ghost = g
+      ptr.row.classList.add('dragging')
+      document.body.classList.add('adbm-dragging')
+    }
+    e.preventDefault()
+    if (ptr.ghost) {
+      ptr.ghost.style.setProperty('--x', e.clientX + 'px')
+      ptr.ghost.style.setProperty('--y', e.clientY + 'px')
+    }
+    const over = document.elementFromPoint(e.clientX, e.clientY)
+    const onFs = !!(over && over.closest && over.closest('#fsList'))
+    const onLf = !!(over && over.closest && over.closest('#lfList'))
+    const wantFs = ptr.side === 'local'
+    $('#fsList').classList.toggle('drag-over', onFs && wantFs)
+    lfBox.classList.toggle('drag-over', onLf && !wantFs)
+    if (wantFs) markRow(over)
+    else lfMarkRow(over)
+  }
+
+  const ptrEnd = (e) => {
+    if (!ptr) return
+    const p = ptr
+    ptr = null
+    const over = document.elementFromPoint(e.clientX, e.clientY)
+    if (p.ghost) p.ghost.remove()
+    p.row.classList.remove('dragging')
+    document.body.classList.remove('adbm-dragging')
+    ptrClearMarks()
+    if (!p.started) return
+    suppressClickUntil = Date.now() + 400
+    if (p.side === 'local') {
+      const onFs = !!(over && over.closest && over.closest('#fsList'))
+      if (!onFs) return toast('松手要落在右侧手机栏里（落在目录行上就传进那个目录）', 'error')
+      xfPushToDevice(p.payload.paths, dropDirOf(over))
+    } else {
+      const onLf = !!(over && over.closest && over.closest('#lfList'))
+      if (!onLf) return toast('松手要落在左侧本机栏里（落在目录行上就下到那个目录）', 'error')
+      xfPullFromDevice(p.payload.items, lfDropDirOf(over))
+    }
+  }
+
+  const ptrAbort = () => {
+    if (!ptr) return
+    if (ptr.ghost) ptr.ghost.remove()
+    ptr.row.classList.remove('dragging')
+    ptr = null
+    ptrClearMarks()
+    document.body.classList.remove('adbm-dragging')
+  }
+
+  lfBox.addEventListener('pointerdown', (e) => ptrStart(e, 'local'))
+  list.addEventListener('pointerdown', (e) => ptrStart(e, 'remote'))
+  window.addEventListener('pointermove', ptrMove, { passive: false })
+  window.addEventListener('pointerup', ptrEnd)
+  window.addEventListener('pointercancel', ptrAbort)
+  window.addEventListener('blur', ptrAbort)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') ptrAbort()
+  })
+  // 拖完紧跟的 click 不要当成「点行」（否则会进目录 / 改选中）
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.stopPropagation()
+        e.preventDefault()
+      }
+    },
+    true
+  )
 }
 
 // ------------------------------------------------------------ 性能与稳定性

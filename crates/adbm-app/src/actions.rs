@@ -56,6 +56,34 @@ pub fn poll_devices(app: &Arc<App>, force: bool) {
         }
     }
     maintain_reconnect(app, &devices);
+    sweep_new_devices(app, &devices);
+}
+
+/// 设备刚连上时清一次设备上的残留临时文件（截图 / 录屏 / UI dump / 诊断文件）
+fn sweep_new_devices(app: &Arc<App>, devices: &[Device]) {
+    {
+        let mut g = SWEPT.lock().unwrap();
+        let set = g.get_or_insert_with(std::collections::HashSet::new);
+        // 下线的设备从集合里摘掉，重新连上再扫一次
+        set.retain(|s| devices.iter().any(|d| &d.serial == s && d.state == "device"));
+    }
+    for d in devices {
+        if d.state != "device" {
+            continue;
+        }
+        let fresh = {
+            let mut g = SWEPT.lock().unwrap();
+            g.get_or_insert_with(std::collections::HashSet::new).insert(d.serial.clone())
+        };
+        if !fresh {
+            continue;
+        }
+        let a = app.clone();
+        let serial = d.serial.clone();
+        std::thread::spawn(move || {
+            let _ = adbm_core::adb::misc::sweep_residue(&a.adb, &serial);
+        });
+    }
 }
 
 
@@ -250,3 +278,5 @@ fn capture_in_background(app: &Arc<App>) {
 
 /// 设备列表签名：变化才推给界面
 static LAST_SIG: Mutex<String> = Mutex::new(String::new());
+/// 已经清扫过残留的设备（同一台只扫一次，断开重连再扫）
+static SWEPT: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
