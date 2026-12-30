@@ -17,6 +17,21 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// 完全脱离控制台（qemu 自己申请控制台时用）
 pub const DETACHED_PROCESS: u32 = 0x0000_0008;
 
+/// 系统自带 Windows PowerShell 的绝对路径；PATH 被精简/改坏时也能起得来
+pub fn powershell() -> PathBuf {
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let p = PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("powershell.exe")
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct CmdResult {
     pub ok: bool,

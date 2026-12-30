@@ -174,20 +174,25 @@ fn script_file() -> PathBuf {
 
 impl Host {
     fn spawn() -> Option<Host> {
-        let mut child = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &script_file().display().to_string(),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+        let mut cmd = Command::new(adbm_core::runner::powershell());
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script_file().display().to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        // 这是常驻助手进程：不带 CREATE_NO_WINDOW 的话每次启动都会弹出一个 PowerShell 黑窗口
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(adbm_core::runner::CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().ok()?;
         let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         Some(Host { child, stdin, stdout: BufReader::new(stdout) })

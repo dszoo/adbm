@@ -427,7 +427,7 @@ fn unzip(zip: &Path, dest: &Path) -> Result<(), String> {
         zip.display(),
         dest.display()
     );
-    let mut cmd = Command::new("powershell");
+    let mut cmd = Command::new(crate::runner::powershell());
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
     #[cfg(windows)]
     {

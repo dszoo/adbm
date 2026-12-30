@@ -9,6 +9,16 @@ use std::collections::HashSet;
 
 const HEALTHY: [&str; 1] = ["device"];
 
+/// 控制台小工具一律不带窗口跑：本程序是 GUI 子系统，不设这个标志会闪黑框
+fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::runner::CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Kind {
@@ -84,7 +94,7 @@ fn listening_pids(port: u16) -> Vec<u32> {
     if port == 0 {
         return Vec::new();
     }
-    let Ok(out) = std::process::Command::new("netstat").args(["-ano"]).output() else { return Vec::new() };
+    let Ok(out) = hidden(std::process::Command::new("netstat").args(["-ano"])).output() else { return Vec::new() };
     let text = String::from_utf8_lossy(&out.stdout);
     let suffix = format!(":{}", port);
     let mut set = HashSet::new();
@@ -115,9 +125,9 @@ pub struct Proc {
 
 fn emulator_processes() -> Vec<Proc> {
     let cmd = "$ErrorActionPreference='SilentlyContinue';Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(emulator|qemu-system)' } | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress -Depth 3";
-    let Ok(out) = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd])
-        .output()
+    let mut ps = std::process::Command::new(crate::runner::powershell());
+    ps.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd]);
+    let Ok(out) = hidden(&mut ps).output()
     else {
         return Vec::new();
     };
@@ -246,9 +256,9 @@ pub fn force_kill(adb: &Adb, serial: &str) -> Result<Value, String> {
     let mut killed = Vec::new();
     let mut failed = Vec::new();
     for t in &targets {
-        let out = std::process::Command::new("taskkill")
-            .args(["/PID", &t.pid.to_string(), "/F", "/T"])
-            .output();
+        let mut tk = std::process::Command::new("taskkill");
+        tk.args(["/PID", &t.pid.to_string(), "/F", "/T"]);
+        let out = hidden(&mut tk).output();
         match out {
             Ok(o) if o.status.success() => killed.push(t.clone()),
             Ok(o) => failed.push(json!({

@@ -689,7 +689,7 @@ fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
             return Ok(());
         }
     }
-    let ps = Command::new("powershell")
+    let ps = Command::new(crate::runner::powershell())
         .args([
             "-NoProfile",
             "-NonInteractive",

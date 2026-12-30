@@ -298,7 +298,14 @@ pub fn reboot(adb: &Adb, serial: &str, mode: &str) -> CmdResult {
 // ---------------------------------------------------------------- 诊断
 
 fn netstat_5037() -> Option<String> {
-    let out = Command::new("netstat").arg("-ano").output().ok()?;
+    let mut cmd = Command::new("netstat");
+    cmd.arg("-ano");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::runner::CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     text.lines()
         .find(|l| l.contains(":5037") && l.to_uppercase().contains("LISTENING"))
