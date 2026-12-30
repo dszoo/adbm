@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # GNU 工具链默认动态链接 libgcc/libwinpthread，静态进来才是单文件可分发
+      RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +30,7 @@ jobs:
         run: cargo install tauri-cli --locked
 
       - name: 打包（NSIS 安装包 + release exe）
+        working-directory: crates/adbm-app
         run: cargo tauri build --bundles nsis
 
       - name: 免安装 zip

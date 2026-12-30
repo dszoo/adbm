@@ -47,6 +47,10 @@ if ($mingw) {
 # 当前 PowerShell 不会继承新加的 PATH，所以每次都显式指定工具链
 if ($Toolchain) { $env:RUSTUP_TOOLCHAIN = $Toolchain }
 
+# GNU 工具链默认动态链接 libgcc/libwinpthread，exe 拿到别的机器会缺 DLL。
+# 加 crt-static 把 C 运行库和这两个静态链进来，产物才是单文件可分发。
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+
 Write-Host "cargo      : $((Get-Command cargo).Source)"
 Write-Host "toolchain  : $Toolchain"
 if ($mingw) { Write-Host "mingw      : $mingw" }

@@ -300,7 +300,15 @@ cargo run -p adbm-app
 .\build.ps1 -Mode release -Zip   # 顺带出一个免安装 zip
 ```
 
-脚本会自动把 `.cargo\bin` 和 MinGW 的 `bin` 拼进 PATH、设 `RUSTUP_TOOLCHAIN`（这两个在新建的终端里不会自动生效，手工敲 `cargo` 常常找不到命令就是这个原因）。
+脚本会自动把 `.cargo\bin` 和 MinGW 的 `bin` 拼进 PATH、设 `RUSTUP_TOOLCHAIN`、加 `-C target-feature=+crt-static`（这三个在新建的终端里不会自动生效，手工敲 `cargo` 常常找不到命令、或者编出来的 exe 换台机器就缺 DLL，原因都在这）。
+
+产物：
+
+| 内容 | 位置 |
+| --- | --- |
+| 可执行文件 | `target\release\adbm-app.exe` |
+| NSIS 安装包 | `target\release\bundle\nsis\ADB Manager_2.0.0_x64-setup.exe`（约 13 MB） |
+| 免安装包 | `target\ADB手机管家-便携版.zip`（约 18 MB，解压即用，resources 已带齐） |
 
 ### 输出位置
 
@@ -419,6 +427,7 @@ rust-adbm/
 * Flutter / 游戏自绘界面在 UI 层级里只有一层容器，属正常。
 * 模拟器页能直接新建 AVD，但**系统镜像不在自建下载器范围内**（一个镜像动辄 1 GB，且要跟 ARM/x86、Google APIs/Play 组合挑）；删除 AVD 会连磁盘镜像一起删，不可恢复。
 * 未做代码签名，首次运行 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行。
+* 用 GNU 工具链编译，必须带 `-C target-feature=+crt-static`（`build.ps1` 已设好）：否则 exe 会动态依赖 MinGW 的 `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，换台没装 MinGW 的机器就报「找不到 DLL」。
 
 ***
 
