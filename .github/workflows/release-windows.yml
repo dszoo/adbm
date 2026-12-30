@@ -33,7 +33,7 @@ jobs:
         working-directory: crates/adbm-app
         run: cargo tauri build --bundles nsis
 
-      - name: 免安装 zip
+      - name: 免安装 zip 与单文件便携版
         shell: pwsh
         run: |
           $stage = "target/portable"
@@ -42,6 +42,9 @@ jobs:
           Copy-Item "target/release/WebView2Loader.dll" "$stage/WebView2Loader.dll"
           Copy-Item "resources" "$stage/resources" -Recurse
           Compress-Archive -Path "$stage/*" -DestinationPath "target/ADB手机管家-便携版.zip"
+          $env:ADBM_PORTABLE_STAGE = (Resolve-Path $stage).Path
+          cargo build -p adbm-portable --release
+          Copy-Item "target/release/adbm-portable.exe" "target/ADB手机管家-便携版.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -49,6 +52,7 @@ jobs:
           path: |
             target/release/bundle/nsis/*.exe
             target/ADB手机管家-便携版.zip
+            target/ADB手机管家-便携版.exe
           if-no-files-found: warn
           retention-days: 30
 
@@ -60,3 +64,4 @@ jobs:
           files: |
             target/release/bundle/nsis/*.exe
             target/ADB手机管家-便携版.zip
+            target/ADB手机管家-便携版.exe

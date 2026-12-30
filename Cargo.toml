@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/adbm-core", "crates/adbm-app"]
+members = ["crates/adbm-core", "crates/adbm-app", "crates/adbm-portable"]
 resolver = "2"
 
 [profile.release]

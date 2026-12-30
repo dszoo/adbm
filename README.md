@@ -295,12 +295,14 @@ cargo run -p adbm-app
 ### 出安装包
 
 ```powershell
-.\build.ps1 -Mode release     # 编译 + 打 NSIS 安装包 / 便携 zip
+.\build.ps1 -Mode release     # 编译 + 打 NSIS 安装包
 .\build.ps1 -Mode debug       # 只编译，跑 target\debug\adbm-app.exe
-.\build.ps1 -Mode release -Zip   # 顺带出一个免安装 zip
+.\build.ps1 -Mode release -Zip   # 再加免安装 zip 和单文件便携版 exe
 ```
 
 脚本会自动把 `.cargo\bin` 和 MinGW 的 `bin` 拼进 PATH、设 `RUSTUP_TOOLCHAIN`、加 `-C target-feature=+crt-static`（这三个在新建的终端里不会自动生效，手工敲 `cargo` 常常找不到命令、或者编出来的 exe 换台机器就缺 DLL，原因都在这）。
+
+> `build.ps1` 必须以 **UTF-8 带 BOM** 保存：Windows 自带的 PowerShell 5.1 读无 BOM 的文件会按系统 ANSI（GBK）解码，中文变乱码并把后面的引号吃掉，报「表达式或语句中包含意外的标记」。改完脚本如果报这类错，把文件另存为「UTF-8 带 BOM」即可；PowerShell 7 不受影响。
 
 产物：
 
@@ -309,6 +311,9 @@ cargo run -p adbm-app
 | 可执行文件 | `target\release\adbm-app.exe` |
 | NSIS 安装包 | `target\release\bundle\nsis\ADB Manager_2.0.0_x64-setup.exe`（约 13 MB） |
 | 免安装包 | `target\ADB手机管家-便携版.zip`（约 18 MB，解压即用，resources 已带齐） |
+| 单文件便携版 | `target\ADB手机管家-便携版.exe`（约 41 MB，**只有这一个 exe**，不用解压也不用带目录；双击后把内嵌的主程序 + `WebView2Loader.dll` + `resources\` 解到 `%LOCALAPPDATA%\ADB 手机管家\portable\<载荷哈希>\` 再拉起主程序，首次约 1 秒、之后约 0.3 秒；重新打包后载荷哈希变化会自动重解并清掉旧目录） |
+
+> 单文件便携版为什么是「自解压」而不是把资源真塞进主程序内存：`adb.exe` / `aapt2.exe` / `scrcpy.exe` 必须落盘才能执行；`WebView2Loader.dll`（160 KB）由系统在 exe 加载时按导入表加载，要静态链进去得用 MSVC 工具链链接 `WebView2LoaderStatic.lib`，当前 GNU/MinGW 工具链实测链不上。所以由几十 KB 的启动器 crate `crates/adbm-portable` 内嵌一份不压缩载荷（自定义归档格式，无第三方依赖），和 Electron 便携版「先解压再运行」是同一路数。安装包与 zip 不做改动。
 
 ### 输出位置
 
@@ -321,6 +326,7 @@ cargo run -p adbm-app
 | 配置                 | `%APPDATA%\ADB 手机管家\settings.json` |
 | 应用名与图标缓存           | `%APPDATA%\ADB 手机管家\app-cache`     |
 | scrcpy 下载目录        | `%APPDATA%\ADB 手机管家\scrcpy`        |
+| 单文件便携版解压目录       | `%LOCALAPPDATA%\ADB 手机管家\portable\<载荷哈希>`（删掉即清，下次启动会重解） |
 
 ### 手机端准备（无线调试）
 
@@ -341,6 +347,7 @@ cargo run -p adbm-app
 
 * **`crates/adbm-core`**：全部业务逻辑，不依赖任何 GUI 框架 —— adb 调用与输出解析、应用名/图标解析（aapt2）、模拟器（AVD）、SDK 组件下载、传输队列、scrcpy 定位与启动、应用内更新、配置存储。可以单独 `cargo test` / 写命令行小程序验证。
 * **`crates/adbm-app`**：Tauri 2 外壳 —— 窗口、托盘、全局快捷键、文件对话框、scrcpy 子窗口嵌入、原生拖拽桥接，以及把 164 个 IPC 命令分派到 core。
+* **`crates/adbm-portable`**：单文件便携版启动器（纯 std，几十 KB 代码）：`build.rs` 把 `target\portable\`（主程序 + `WebView2Loader.dll` + `resources\`）打成一份不压缩载荷嵌进 exe，运行时按载荷哈希解到 `%LOCALAPPDATA%\ADB 手机管家\portable\<哈希>\`、拉起主程序、清旧哈希目录。
 * **`crates/adbm-app/ui`**：界面，原生 HTML/CSS/JS，没有构建步骤。`api.js` 把原来 Electron `preload` 暴露的 `window.api` 形状 1:1 重建，所以 `app.js` 基本不用改。
 
 ### 前端对接
@@ -358,6 +365,7 @@ cargo run -p adbm-app
 * **全应用只认一个 adb**：顺序是「手动指定 → 环境变量 `ADB_PATH` → 系统 PATH 里所有 adb → 常见 SDK 目录 → 随包 `resources/platform-tools` 兜底」，第一个存在的生效。系统装了 adb 就用系统的，没装才用内置那份。
 * **投屏默认截图流**：每帧一次 `screencap`，本机模拟器约 2 帧/秒、USB 真机 3–6 帧/秒、无线 1–2 帧/秒。够点按钮和看界面变化，滑动会有拖影。单帧 PNG 1–2MB，所以帧落地到 `%TEMP%\adbtool-mirror\`，页面通过 `asset://` 加载，不把 base64 塞进 IPC。
 * **scrcpy 画面嵌进主窗口**：scrcpy 以独立进程启动，再由常驻的 PowerShell + C# 助手（`SetParent`）把它的窗口挂成主窗口的子窗口，切页/缩放时跟着挪或先藏起来。这里必须用常驻助手进程而不是每次起一个：`SetParent` 之后同一会话里才能持续改样式与位置。
+* **后台 PowerShell 一律无窗口**：常驻嵌入助手（每次启动预热）及所有后台调用（下载解压兜底、列模拟器进程、隐藏拉起模拟器）都带 `CREATE_NO_WINDOW`，并且用 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` 绝对路径启动（PATH 被精简也不怕），不会再在启动时弹出黑框。
 * **全局快捷键**：专用线程 `RegisterHotKey` + `PeekMessage` 收 `WM_HOTKEY`，改键走 mpsc 通知线程重注册，不需要重启程序。
 * **托盘**：Tauri 的 `tray-icon`，菜单里最多列 10 台设备，点设备切换当前操作目标。
 * **文件列目录必须带尾部 `/`**：Android toybox 的 `ls` 对符号链接（`/sdcard → /storage/self/primary`）只在带斜杠时才展开目录内容。
@@ -374,9 +382,10 @@ cargo run -p adbm-app
 
 ```
 rust-adbm/
-├─ Cargo.toml                 workspace（adbm-core / adbm-app）
-├─ build.ps1                  一键编译 / 打包
+├─ Cargo.toml                 workspace（adbm-core / adbm-app / adbm-portable）
+├─ build.ps1                  一键编译 / 打包（UTF-8 带 BOM）
 ├─ crates/
+│  ├─ adbm-portable/          单文件便携版启动器（内嵌载荷 + 自解压）
 │  ├─ adbm-core/              业务逻辑（无 GUI 依赖）
 │  │  └─ src/
 │  │     ├─ adb/              devices / info / wireless / apps / files / perf /
@@ -430,6 +439,7 @@ rust-adbm/
 * 模拟器页能直接新建 AVD，但**系统镜像不在自建下载器范围内**（一个镜像动辄 1 GB，且要跟 ARM/x86、Google APIs/Play 组合挑）；删除 AVD 会连磁盘镜像一起删，不可恢复。
 * 未做代码签名，首次运行 SmartScreen 会提示「未知发布者」→ 更多信息 → 仍要运行。
 * 用 GNU 工具链编译，必须带 `-C target-feature=+crt-static`（`build.ps1` 已设好）：否则 exe 会动态依赖 MinGW 的 `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`，换台没装 MinGW 的机器就报「找不到 DLL」。
+* `WebView2Loader.dll` 没法在 GNU 工具链下静态链接（`WebView2LoaderStatic.lib` 依赖 MSVC CRT 符号，MinGW ld 实测链接失败），所以「只有一个 exe」靠自解压启动器实现：首次启动会往 `%LOCALAPPDATA%\ADB 手机管家\portable\` 写一份约 40 MB 的解压副本。
 
 ***
 

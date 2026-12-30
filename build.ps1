@@ -1,10 +1,14 @@
-# ADB 手机管家 · 一键编译 / 打包
+﻿# ADB 手机管家 · 一键编译 / 打包
 #
 #   .\build.ps1                 编译 debug 版（最快，用来跑）
 #   .\build.ps1 -Mode release   编译 release 版并打 NSIS 安装包
 #   .\build.ps1 -Mode release -Zip
-#                               在上面基础上再出一个免安装 zip
+#                               在上面基础上再出一个免安装 zip，以及一个单文件便携版 exe
 #   .\build.ps1 -Mode check     只做类型检查
+#
+# 注意：本文件必须以 UTF-8 带 BOM 保存——Windows 自带的 PowerShell 5.1 读无 BOM 的文件会按
+# 系统 ANSI 代码页解码，中文全变乱码、引号被吃掉直接报「表达式或语句中包含意外的标记」。
+# 用 build.ps1 改完记得保持 BOM（可以跑 .\build.ps1 -Mode check 前的保存检查，或见仓库 README）。
 #
 # 说明：Rust 走的是 GNU 工具链（stable-x86_64-pc-windows-gnu），不需要 MSVC；
 # 但 gcc/ld/dlltool 来自 MinGW，PATH 里没有时脚本会自己找。
@@ -129,4 +133,19 @@ if ($Zip) {
   Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath
   $zipSize = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
   Write-Host "免安装包：$zipPath（$zipSize MB）" -ForegroundColor Green
+
+  # 单文件便携版：adbm-portable 启动器把暂存目录整包内嵌，双击一个 exe 即用
+  Write-Host "`n打单文件便携版..." -ForegroundColor Cyan
+  $env:ADBM_PORTABLE_STAGE = $stage
+  try {
+    Invoke-Cargo @('build', '-p', 'adbm-portable', '--release')
+  } finally {
+    Remove-Item Env:\ADBM_PORTABLE_STAGE -ErrorAction SilentlyContinue
+  }
+  $single = Join-Path $root 'target\release\adbm-portable.exe'
+  if (-not (Test-Path $single)) { throw "编译完成但没找到 $single" }
+  $singleOut = Join-Path $root 'target\ADB手机管家-便携版.exe'
+  Copy-Item $single $singleOut -Force
+  $singleSize = [math]::Round((Get-Item $singleOut).Length / 1MB, 1)
+  Write-Host "单文件便携版：$singleOut（$singleSize MB）" -ForegroundColor Green
 }
