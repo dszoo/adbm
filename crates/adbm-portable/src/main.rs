@@ -33,8 +33,14 @@ fn run() -> Result<(), String> {
     }
 
     let mut cmd = Command::new(&exe);
+    // 不要把工作目录设成解压目录：主程序拉起的 adb server 是常驻进程且继承工作目录，
+    // 会把整个解压目录一直锁住（旧版本目录清不掉、用户也删不掉）。
+    let cwd = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
     cmd.args(std::env::args_os().skip(1))
-        .current_dir(&dir)
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -110,14 +116,26 @@ fn extract(root: &Path, dir: &Path) -> Result<(), String> {
 
     match fs::rename(&tmp, dir) {
         Ok(()) => Ok(()),
-        Err(_) if dir.join(INNER_EXE).is_file() => {
+        Err(first) => {
             // 另一个实例刚好解完了
+            if dir.join(INNER_EXE).is_file() {
+                let _ = fs::remove_dir_all(&tmp);
+                return Ok(());
+            }
+            // 目标位置可能有上次中断留下的空壳目录：清掉再试
+            if dir.exists() {
+                let _ = fs::remove_dir_all(dir);
+                if fs::rename(&tmp, dir).is_ok() {
+                    return Ok(());
+                }
+            }
+            // 目标目录被别的进程占用、没法整体改名：退而直接写进去
             let _ = fs::remove_dir_all(&tmp);
-            Ok(())
-        }
-        Err(e) => {
-            let _ = fs::remove_dir_all(&tmp);
-            Err(format!("落位 {} 失败：{e}", dir.display()))
+            write_all(dir, &entries)?;
+            if dir.join(INNER_EXE).is_file() {
+                return Ok(());
+            }
+            Err(format!("落位 {} 失败：{first}", dir.display()))
         }
     }
 }

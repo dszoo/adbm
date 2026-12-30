@@ -24,6 +24,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
+# 版本号取自 tauri.conf.json，产物统一按 ASCII 命名：adbm-setup-<ver>.exe / adbm-portable-<ver>.zip / adbm-portable-<ver>.exe
+$ver = (Get-Content (Join-Path $root 'crates\adbm-app\tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if (-not $ver) { throw '读不到 crates\adbm-app\tauri.conf.json 里的 version' }
+
 # ------------------------------------------------------------ 环境
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
 if (Test-Path $cargoBin) { $env:PATH = "$cargoBin;$env:PATH" }
@@ -111,7 +115,12 @@ if ($tauriExit -ne 0) {
 } else {
   $nsis = Get-ChildItem (Join-Path $root 'target\release\bundle\nsis') -Filter '*.exe' -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-  if ($nsis) { Write-Host "安装包：$($nsis.FullName)" -ForegroundColor Green }
+  if ($nsis) {
+    $setupOut = Join-Path $root "target\adbm-setup-$ver.exe"
+    Copy-Item $nsis.FullName $setupOut -Force
+    $setupSize = [math]::Round((Get-Item $setupOut).Length / 1MB, 1)
+    Write-Host "安装包：$setupOut（$setupSize MB）" -ForegroundColor Green
+  }
 }
 
 # ------------------------------------------------------------ 免安装 zip
@@ -128,7 +137,7 @@ if ($Zip) {
   } else {
     Write-Host "[warn] 没找到 $loader，便携包里会缺 WebView2Loader.dll" -ForegroundColor Yellow
   }
-  $zipPath = Join-Path $root 'target\ADB手机管家-便携版.zip'
+  $zipPath = Join-Path $root "target\adbm-portable-$ver.zip"
   if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
   Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath
   $zipSize = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
@@ -144,7 +153,7 @@ if ($Zip) {
   }
   $single = Join-Path $root 'target\release\adbm-portable.exe'
   if (-not (Test-Path $single)) { throw "编译完成但没找到 $single" }
-  $singleOut = Join-Path $root 'target\ADB手机管家-便携版.exe'
+  $singleOut = Join-Path $root "target\adbm-portable-$ver.exe"
   Copy-Item $single $singleOut -Force
   $singleSize = [math]::Round((Get-Item $singleOut).Length / 1MB, 1)
   Write-Host "单文件便携版：$singleOut（$singleSize MB）" -ForegroundColor Green

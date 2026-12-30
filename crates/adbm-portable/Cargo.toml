@@ -7,3 +7,6 @@ description = "ADB 手机管家 · 单文件便携版启动器（内嵌主程序
 [[bin]]
 name = "adbm-portable"
 path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"

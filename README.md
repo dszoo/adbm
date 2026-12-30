@@ -304,16 +304,16 @@ cargo run -p adbm-app
 
 > `build.ps1` 必须以 **UTF-8 带 BOM** 保存：Windows 自带的 PowerShell 5.1 读无 BOM 的文件会按系统 ANSI（GBK）解码，中文变乱码并把后面的引号吃掉，报「表达式或语句中包含意外的标记」。改完脚本如果报这类错，把文件另存为「UTF-8 带 BOM」即可；PowerShell 7 不受影响。
 
-产物：
+产物（统一 ASCII 命名，版本号取自 `crates\adbm-app\tauri.conf.json`）：
 
 | 内容 | 位置 |
 | --- | --- |
 | 可执行文件 | `target\release\adbm-app.exe` |
-| NSIS 安装包 | `target\release\bundle\nsis\ADB Manager_2.0.0_x64-setup.exe`（约 13 MB） |
-| 免安装包 | `target\ADB手机管家-便携版.zip`（约 18 MB，解压即用，resources 已带齐） |
-| 单文件便携版 | `target\ADB手机管家-便携版.exe`（约 41 MB，**只有这一个 exe**，不用解压也不用带目录；双击后把内嵌的主程序 + `WebView2Loader.dll` + `resources\` 解到 `%LOCALAPPDATA%\ADB 手机管家\portable\<载荷哈希>\` 再拉起主程序，首次约 1 秒、之后约 0.3 秒；重新打包后载荷哈希变化会自动重解并清掉旧目录） |
+| 安装包 | `target\adbm-setup-<版本>.exe`（即 `adbm-setup-2.0.0.exe`，约 13 MB；tauri-cli 原始产物在其前面的 `target\release\bundle\nsis\` 下） |
+| 免安装包 | `target\adbm-portable-<版本>.zip`（约 18 MB，解压即用，resources 已带齐） |
+| 单文件便携版 | `target\adbm-portable-<版本>.exe`（约 41 MB，**只有这一个 exe**，不用解压也不用带目录，带应用图标与版本信息；双击后把内嵌的主程序 + `WebView2Loader.dll` + `resources\` 解到 `%LOCALAPPDATA%\ADB 手机管家\portable\<载荷哈希>\` 再拉起主程序，首次约 1 秒、之后约 0.3 秒；重新打包后载荷哈希变化会自动重解并清掉旧目录） |
 
-> 单文件便携版为什么是「自解压」而不是把资源真塞进主程序内存：`adb.exe` / `aapt2.exe` / `scrcpy.exe` 必须落盘才能执行；`WebView2Loader.dll`（160 KB）由系统在 exe 加载时按导入表加载，要静态链进去得用 MSVC 工具链链接 `WebView2LoaderStatic.lib`，当前 GNU/MinGW 工具链实测链不上。所以由几十 KB 的启动器 crate `crates/adbm-portable` 内嵌一份不压缩载荷（自定义归档格式，无第三方依赖），和 Electron 便携版「先解压再运行」是同一路数。安装包与 zip 不做改动。
+> 单文件便携版为什么是「自解压」而不是把资源真塞进主程序内存：`adb.exe` / `aapt2.exe` / `scrcpy.exe` 必须落盘才能执行；`WebView2Loader.dll`（160 KB）由系统在 exe 加载时按导入表加载，要静态链进去得用 MSVC 工具链链接 `WebView2LoaderStatic.lib`，当前 GNU/MinGW 工具链实测链不上。所以由几十 KB 的启动器 crate `crates/adbm-portable` 内嵌一份不压缩载荷（自定义归档格式，无第三方依赖），和 Electron 便携版「先解压再运行」是同一路数。安装包与 zip 不做改动。启动器自身不带图标会显示成系统默认的空白程序图标，现由 `build.rs` 调 `winresource` 把 `crates\adbm-app\icons\icon.ico` 与产品名、文件版本 2.0.0 编进 exe。
 
 ### 输出位置
 
@@ -347,7 +347,7 @@ cargo run -p adbm-app
 
 * **`crates/adbm-core`**：全部业务逻辑，不依赖任何 GUI 框架 —— adb 调用与输出解析、应用名/图标解析（aapt2）、模拟器（AVD）、SDK 组件下载、传输队列、scrcpy 定位与启动、应用内更新、配置存储。可以单独 `cargo test` / 写命令行小程序验证。
 * **`crates/adbm-app`**：Tauri 2 外壳 —— 窗口、托盘、全局快捷键、文件对话框、scrcpy 子窗口嵌入、原生拖拽桥接，以及把 164 个 IPC 命令分派到 core。
-* **`crates/adbm-portable`**：单文件便携版启动器（纯 std，几十 KB 代码）：`build.rs` 把 `target\portable\`（主程序 + `WebView2Loader.dll` + `resources\`）打成一份不压缩载荷嵌进 exe，运行时按载荷哈希解到 `%LOCALAPPDATA%\ADB 手机管家\portable\<哈希>\`、拉起主程序、清旧哈希目录。
+* **`crates/adbm-portable`**：单文件便携版启动器（纯 std 运行时，仅构建期用 `winresource` 嵌入图标/版本信息）：`build.rs` 把 `target\portable\`（主程序 + `WebView2Loader.dll` + `resources\`）打成一份不压缩载荷嵌进 exe，运行时按载荷哈希解到 `%LOCALAPPDATA%\ADB 手机管家\portable\<哈希>\`、拉起主程序、清旧哈希目录。
 * **`crates/adbm-app/ui`**：界面，原生 HTML/CSS/JS，没有构建步骤。`api.js` 把原来 Electron `preload` 暴露的 `window.api` 形状 1:1 重建，所以 `app.js` 基本不用改。
 
 ### 前端对接

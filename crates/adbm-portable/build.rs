@@ -50,6 +50,26 @@ fn main() {
     let hash_file = out_dir.join("hash.txt");
     fs::write(out_dir.join("payload.bin"), &payload).expect("写 payload.bin 失败");
     fs::write(&hash_file, format!("{hash:016x}")).expect("写 hash.txt 失败");
+
+    embed_icon();
+}
+
+/// 给启动器 exe 塞图标与版本信息（不塞的话资源管理器里是默认的空白程序图标）
+fn embed_icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let icon = manifest.join("..").join("adbm-app").join("icons").join("icon.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon(icon.to_str().expect("icon.ico 路径含非法字符"));
+    res.set("ProductName", "ADB 手机管家");
+    res.set("FileDescription", "ADB 手机管家");
+    res.set("OriginalFilename", "adbm-portable.exe");
+    res.set("FileVersion", env!("CARGO_PKG_VERSION"));
+    res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
+    res.compile().expect("嵌入 exe 图标资源失败（需要 MinGW 的 windres 在 PATH 里）");
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
