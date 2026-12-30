@@ -135,10 +135,13 @@
 环境：Rust GNU 工具链（`rustup toolchain install stable-x86_64-pc-windows-gnu`）、MinGW（`winget install BrechtSanders.WinLibs.POSIX.UCRT`），无需 MSVC。
 
 ```powershell
-.\build.ps1 -Mode release -Zip   # 编译 + 安装包 + 免安装 zip + 单文件便携版
+.\build.ps1                      # 交互菜单：按需选要执行的动作（推荐）
+.\build.ps1 -Mode release -Zip   # 非交互：编译主程序 + 安装包 + 免安装 zip + 单文件便携版
 .\build.ps1 -Mode debug          # 只编译 debug 版
 .\build.ps1 -Mode check          # 仅类型检查
 ```
+
+直接运行 `.\build.ps1` 会列出菜单：类型检查、编译 Debug 主程序、编译 Release 主程序（增量）、单独打安装包、单独打免安装 zip、单独打单文件便携版、全部打包、查看当前产物。每个选项只做自己那一步（cargo 增量编译，未改源码不会重新编译），不会每次都全量重打三件套。
 
 > `build.ps1` 需保存为 UTF-8 带 BOM（Windows PowerShell 5.1 才能正确解析其中的中文）。
 
