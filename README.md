@@ -35,8 +35,8 @@
 
 ### 投屏与控制
 
-- **两种投屏方式**：scrcpy 投屏（流畅，画面直接嵌在软件窗口里）或截图流投屏（零依赖兜底）
-- **鼠标即手指**：单击点按、按住拖动滑动、滚轮上下滑；硬键（返回 / Home / 最近任务 / 电源 / 音量 / 唤醒）
+- **一键投屏**：默认走 Rust 原生 scrcpy 内核（投屏画面直接嵌在软件窗口里），右上角按钮可切到随包 `scrcpy.exe` 兼容模式
+- **画面缩放与操作**：工具栏「画面大小」可在窗口范围内自由缩放；鼠标变手势指针，单击点按、按住拖动滑动、滚轮上下滑；硬键（返回 / Home / 最近任务 / 电源 / 音量 / 唤醒）
 - **文本与剪贴板**：电脑剪贴板一键发到手机，`input text` 发送英文数字；把电脑上的 APK 拖进画面直接安装
 - 顶部实时显示帧率与分辨率，帧率过低时给出针对性优化建议
 
@@ -150,14 +150,15 @@
 ## 技术架构
 
 - `crates/adbm-core`：全部业务逻辑（adb 调用与解析、应用图标解析、模拟器、SDK 组件、传输队列、scrcpy、更新、配置），不依赖 GUI
-- `crates/adbm-app`：Tauri 2 外壳（窗口、托盘、全局快捷键、scrcpy 子窗口嵌入、IPC 分发）+ `ui/` 原生 HTML/CSS/JS 界面，无前端构建步骤
+- `crates/adbm-scrcpy`：Rust 原生 scrcpy 5.1 客户端（协议握手、H.264 视频流、FFmpeg 动态解码、触摸/键盘/滚轮控制消息）
+- `crates/adbm-app`：Tauri 2 外壳（窗口、托盘、全局快捷键、原生投屏窗口嵌入、IPC 分发）+ `ui/` 原生 HTML/CSS/JS 界面，无前端构建步骤
 - `crates/adbm-portable`：单文件便携版启动器，内嵌主程序与运行资源，首次启动自解压到 LocalAppData
-- `resources/`：随包 `adb`、`aapt2`、`scrcpy` 与设备定义
+- `resources/`：随包 `adb`、`aapt2`、`scrcpy`（含 `scrcpy-server` 与 FFmpeg 解码 DLL）及设备定义
 - 全部功能只依赖官方 `adb.exe` 命令与输出解析，不引入第三方 Android 库；应用图标用 `aapt2` 本地解析并缓存；详细设计见 [`docs/adbm-feature-spec.md`](docs/adbm-feature-spec.md)
 
 ## 已知限制
 
-- 投屏的截图流模式帧率有限（无线 1–2 帧/秒，USB 3–6 帧/秒），滑动有拖影；要流畅请用 scrcpy 投屏
+- 原生 scrcpy 投屏暂不支持音频、录制与全屏独立窗口，这些场景会自动使用随包 `scrcpy.exe` 兼容模式
 - 通过 `input text` 只能输入 ASCII，中文需用手机输入法或剪贴板发送
 - 手机 → 电脑剪贴板需要 root 或辅助 App，未支持
 - 程序未做代码签名，首次运行 SmartScreen 可能提示「未知发布者」，选择「更多信息 → 仍要运行」即可

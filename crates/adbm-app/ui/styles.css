@@ -2781,7 +2781,28 @@ body.file-drop-active .app-shell {
   flex: 0 0 auto;
 }
 
-/* ============================================================ 投屏（截图流） */
+/* ============================================================ 投屏 */
+.mv-zoom-wrap {
+  display: none;
+  align-items: center;
+  gap: 6px;
+}
+#pane-mirror.scrcpy-mode .mv-zoom-wrap {
+  display: inline-flex;
+}
+.mv-zoom {
+  width: 112px;
+  accent-color: var(--accent);
+  cursor: grab;
+}
+.mv-zoom:active {
+  cursor: grabbing;
+}
+.mv-zoom-val {
+  width: 38px;
+  text-align: right;
+  font-size: 11px;
+}
 .mirror-body {
   flex: 1;
   min-height: 0;

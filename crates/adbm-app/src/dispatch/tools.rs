@@ -108,7 +108,7 @@ pub fn handle(app: &Arc<App>, ch: &str, a: &Args) -> Option<R> {
             if let Some(o) = out.as_object_mut() {
                 o.insert("opts".into(), v(scrcpy::opts_from(&st)));
                 o.insert("rootDir".into(), json!(scrcpy::root_dir().display().to_string()));
-                o.insert("running".into(), running_json());
+                o.insert("running".into(), running_json(app));
             }
             Ok(out)
         }
@@ -141,7 +141,7 @@ pub fn handle(app: &Arc<App>, ch: &str, a: &Args) -> Option<R> {
             let patch = a.obj(0);
             let fields = [
                 "maxSize", "maxFps", "bitRate", "noAudio", "fullscreen", "alwaysOnTop", "record",
-                "turnScreenOff", "useOwnAdb", "mirror",
+                "turnScreenOff", "useOwnAdb", "mirror", "client",
             ];
             for (k, val) in patch.iter() {
                 if fields.contains(&k.as_str()) {
@@ -157,31 +157,64 @@ pub fn handle(app: &Arc<App>, ch: &str, a: &Args) -> Option<R> {
             if let Some(ms) = patch.get("maxSize").and_then(|x| x.as_i64()) {
                 cfg.max_size = ms;
             }
-            let out = scrcpy::launch(&app.adb, &a.s(0), &cfg, &st)?;
+            // 原生客户端支持常规嵌入投屏；录制/全屏/带音频仍走外部 scrcpy.exe。
+            // always_on_top 只对独立的外部 scrcpy 窗口有意义，嵌入时忽略。
+            let want_native = cfg.client != "legacy" && !cfg.record && !cfg.fullscreen && cfg.no_audio;
+            let out = if want_native {
+                match crate::native::launch(app, &a.s(0), &cfg, &st) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        crate::native::stop(app);
+                        app.notify(&format!("原生投屏启动失败，已回退 scrcpy.exe：{}", e), "warning");
+                        scrcpy::launch(&app.adb, &a.s(0), &cfg, &st)?
+                    }
+                }
+            } else {
+                crate::native::stop(app);
+                scrcpy::launch(&app.adb, &a.s(0), &cfg, &st)?
+            };
             Ok(v(out))
         }
-        "scrcpy:stop" => Ok(json!({"stopped": scrcpy::stop()})),
-        "scrcpy:running" => Ok(running_json()),
+        "scrcpy:stop" => {
+            let native = crate::native::stop(app);
+            let legacy = scrcpy::stop();
+            Ok(json!({"stopped": native || legacy}))
+        }
+        "scrcpy:running" => Ok(running_json(app)),
 
         "scrcpy:embed" => {
-            let Some(run) = scrcpy::running() else {
+            let payload = a.obj(0);
+            let rect = payload.get("rect").and_then(|x| x.as_object()).cloned().unwrap_or_default();
+            let g = |k: &str, dv: f64| rect.get(k).and_then(|x| x.as_f64()).unwrap_or(dv);
+            let (x, y, ww, hh) = (g("x", 0.0), g("y", 0.0), g("w", 800.0), g("h", 600.0));
+            let Some(w) = app.main_window() else {
                 return Ok(json!({"embedded": false}));
             };
-            let Some(w) = app.main_window() else {
+            let parent = match w.hwnd() {
+                Ok(h) => h.0 as isize,
+                Err(_) => return Ok(json!({"embedded": false})),
+            };
+            if let Some((pid, _, _, _)) = crate::native::running(app) {
+                let ok = crate::native::attach(
+                    app,
+                    parent,
+                    x.round() as i32,
+                    y.round() as i32,
+                    ww.round() as i32,
+                    hh.round() as i32,
+                );
+                if !ok {
+                    crate::native::stop(app);
+                }
+                return Ok(json!({"embedded": ok, "parent": parent, "pid": pid, "native": true}));
+            }
+            let Some(run) = scrcpy::running() else {
                 return Ok(json!({"embedded": false}));
             };
             #[cfg(windows)]
             {
-                let parent = match w.hwnd() {
-                    Ok(h) => h.0 as i64,
-                    Err(_) => return Ok(json!({"embedded": false})),
-                };
-                let payload = a.obj(0);
-                let rect = payload.get("rect").and_then(|x| x.as_object()).cloned().unwrap_or_default();
-                let g = |k: &str, dv: f64| rect.get(k).and_then(|x| x.as_f64()).unwrap_or(dv);
-                let (x, y, ww, hh) = (g("x", 0.0), g("y", 0.0), g("w", 800.0), g("h", 600.0));
-                let ok = crate::embed::attach(app, run.0, parent, x.round() as i32, y.round() as i32, ww.round() as i32, hh.round() as i32);
-                Ok(json!({"embedded": ok, "parent": parent, "pid": run.0}))
+                let ok = crate::embed::attach(app, run.0, parent as i64, x.round() as i32, y.round() as i32, ww.round() as i32, hh.round() as i32);
+                Ok(json!({"embedded": ok, "parent": parent, "pid": run.0, "native": false}))
             }
             #[cfg(not(windows))]
             {
@@ -194,17 +227,39 @@ pub fn handle(app: &Arc<App>, ch: &str, a: &Args) -> Option<R> {
                 return Ok(json!({"ok": false}));
             }
             let g = |k: &str, dv: f64| rect.get(k).and_then(|x| x.as_f64()).unwrap_or(dv);
-            let ok = crate::embed::move_rect(
-                app,
+            let (x, y, ww, hh) = (
                 g("x", 0.0).round() as i32,
                 g("y", 0.0).round() as i32,
                 g("w", 800.0).round() as i32,
                 g("h", 600.0).round() as i32,
             );
+            let ok = if crate::native::running(app).is_some() {
+                crate::native::move_rect(app, x, y, ww, hh)
+            } else {
+                crate::embed::move_rect(app, x, y, ww, hh)
+            };
             Ok(json!({"ok": ok}))
         }
-        "scrcpy:embedShow" => Ok(json!({"ok": crate::embed::show(app)})),
-        "scrcpy:embedHide" => Ok(json!({"ok": crate::embed::hide(app)})),
+        "scrcpy:setZoom" => {
+            let ok = crate::native::set_zoom(app, a.n(0));
+            Ok(json!({"ok": ok}))
+        }
+        "scrcpy:embedShow" => {
+            let ok = if crate::native::running(app).is_some() {
+                crate::native::show(app)
+            } else {
+                crate::embed::show(app)
+            };
+            Ok(json!({"ok": ok}))
+        }
+        "scrcpy:embedHide" => {
+            let ok = if crate::native::running(app).is_some() {
+                crate::native::hide(app)
+            } else {
+                crate::embed::hide(app)
+            };
+            Ok(json!({"ok": ok}))
+        }
 
         _ => { known = false; return Err(String::new()) }
     }
@@ -213,7 +268,10 @@ pub fn handle(app: &Arc<App>, ch: &str, a: &Args) -> Option<R> {
     Some(r)
 }
 
-fn running_json() -> Value {
+fn running_json(app: &Arc<crate::state::App>) -> Value {
+    if let Some((pid, serial, path, args)) = crate::native::running(app) {
+        return json!({"pid": pid, "serial": serial, "path": path, "args": args});
+    }
     match scrcpy::running() {
         Some((pid, serial, path, args)) => json!({"pid": pid, "serial": serial, "path": path, "args": args}),
         None => Value::Null,

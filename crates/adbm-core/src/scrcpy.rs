@@ -41,6 +41,7 @@ pub struct Opts {
     pub turn_screen_off: bool,
     pub use_own_adb: bool,
     pub mirror: String,
+    pub client: String,
 }
 
 impl Default for Opts {
@@ -56,6 +57,7 @@ impl Default for Opts {
             turn_screen_off: false,
             use_own_adb: true,
             mirror: String::new(),
+            client: "native".into(),
         }
     }
 }
@@ -228,6 +230,11 @@ pub fn opts_from(settings: &serde_json::Map<String, Value>) -> Opts {
         turn_screen_off: get_b("scrcpy_turnScreenOff", d.turn_screen_off),
         use_own_adb: get_b("scrcpy_useOwnAdb", d.use_own_adb),
         mirror: settings.get("scrcpy_mirror").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        client: settings
+            .get("scrcpy_client")
+            .and_then(|v| v.as_str())
+            .unwrap_or("native")
+            .to_string(),
     }
 }
 
@@ -304,7 +311,7 @@ pub fn stats() -> Stats {
     stats_cell().lock().unwrap().clone()
 }
 
-fn emit_stats(patch: Stats) {
+pub fn emit_stats(patch: Stats) {
     let merged = {
         let mut s = stats_cell().lock().unwrap();
         if patch.pid == 0 {

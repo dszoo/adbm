@@ -1,8 +1,7 @@
 # 依赖
 node_modules/
 
-# 打包产物（保留在本地，不入库）
-dist/
+# 打包产物（保留在本地，不入库；统一输出到 target/）
 out/
 release/
 
@@ -29,5 +28,3 @@ crates/adbm-app/gen/schemas/
 
 # 本地工作台数据.workbuddy/
 .workbuddy
-
-/dist/

@@ -5273,11 +5273,14 @@ function setMirrorStat(t) {
   if (el) el.textContent = t
 }
 
+const mirrorView = { zoom: 100 }
+let mirrorLaunching = false
+
 // scrcpy 投屏时的状态：帧率 / 分辨率由主进程从 scrcpy 的输出里解析后推过来
 const scStats = { pid: 0, fps: 0, w: 0, h: 0 }
 
 function scStatText() {
-  const bits = ['scrcpy 投屏']
+  const bits = ['投屏']
   // scrcpy 只在画面变化时才出帧，静止时它报 0 fps，这里显示「静止」别当故障
   if (scStats.fps > 0) bits.push(scStats.fps.toFixed(1) + ' 帧/秒')
   else if (scStats.pid) bits.push('静止')
@@ -5299,14 +5302,15 @@ function refreshMirrorStat() {
 function mirrorUiSync() {
   const a = $('#mvStart')
   const b = $('#mvStop')
-  const busy = mirror.on || !!scEmbed.pid
+  const live = !!scEmbed.pid
+  const busy = mirror.on || live || mirrorLaunching
   if (a) a.disabled = busy
-  if (b) b.disabled = !busy
-  // scrcpy 投屏时：间隔 / 缩放 是截图流专用的，界面收起来，别让人以为是 scrcpy 的开关
+  if (b) b.disabled = !(mirror.on || live)
+  // 原生/嵌入投屏时：隐藏截图流控件，显示画面大小缩放
   const pane = $('#pane-mirror')
-  if (pane) pane.classList.toggle('scrcpy-mode', !!scEmbed.pid)
+  if (pane) pane.classList.toggle('scrcpy-mode', live)
   // 原生子窗口会盖住投屏区，toast 得挪到右侧侧栏那一列去，否则提示会被它遮住
-  document.body.classList.toggle('scrcpy-live', !!scEmbed.pid)
+  document.body.classList.toggle('scrcpy-live', live)
   scrcpyIcon()
 }
 
@@ -5340,8 +5344,9 @@ function mirrorLog(t) {
 function applyMirrorScale() {
   const img = $('#mirrorImg')
   const stage = $('#mirrorStage')
-  if (!img || !stage) return
-  const mode = ($('#mvScale') || {}).value || 'fit'
+  const sel = $('#mvScale')
+  if (!img || !stage || !sel) return
+  const mode = sel.value || 'fit'
   if (mode === 'fit') {
     img.style.width = '100%'
     img.style.maxHeight = '100%'
@@ -5438,7 +5443,8 @@ async function mirrorTick() {
     mirror.busy = false
   }
   if (mirror.on) {
-    const gap = Number(($('#mvInterval') || {}).value) || 300
+    const iv = $('#mvInterval')
+    const gap = Number(iv && iv.value) || 300
     // 取帧本身就要几百毫秒，把这段时间从间隔里扣掉，链路慢时尽量贴近“连续取帧”
     const used = performance.now() - t0
     mirror.timer = setTimeout(mirrorTick, Math.max(0, gap - used))
@@ -5456,33 +5462,38 @@ function mirrorPoint(ev) {
   return { x, y }
 }
 
-/** 「开始投屏」= 先选怎么投：scrcpy（流畅，推荐）还是截图流（零依赖） */
-function mirrorStartMenu() {  const btn = $('#mvStart')
-  const r = btn.getBoundingClientRect()
-  const info = scState.info || {}
-  const scReady = !!(info.exists && info.serverOk)
-  showMenu({ clientX: r.left, clientY: r.bottom + 4 }, [
-    {
-      label: scReady ? 'scrcpy 投屏（推荐 · 流畅）' : 'scrcpy 投屏（还没装好，去设置）',
-      onClick: () => (scReady ? scrcpyStartMirror() : openScrcpy())
-    },
-    { label: '直接投屏（截图流 · 零依赖）', onClick: () => mirrorStart() }
-  ])
+/** 「投屏」入口统一走 scrcpy：默认原生，右侧 scrcpy 设置里可改成兼容模式 */
+async function mirrorStartDirect() {
+  if (mirrorLaunching || mirror.on || scEmbed.pid) return false
+  const d = requireOnline()
+  if (!d) return false
+  mirrorLaunching = true
+  mirrorUiSync()
+  try {
+    return await scrcpyStartMirror()
+  } finally {
+    mirrorLaunching = false
+    mirrorUiSync()
+  }
 }
 
-/** 用 scrcpy 投到本页：和抽屉里那个「用 scrcpy 投屏」是同一条路 */
+/** 投屏到本页：原生或 scrcpy 兼容由主进程按设置里的「投屏方式」决定 */
 async function scrcpyStartMirror() {
   const d = requireOnline()
-  if (!d) return
+  if (!d) return false
   scSlowReset(d.serial)
   const r = await api.mirror.scrcpyLaunch(d.serial)
-  if (!r.ok) return toast('scrcpy 启动失败：' + r.error, 'error')
+  if (!r.ok) {
+    toast('投屏启动失败：' + r.error, 'error')
+    return false
+  }
   if (mirror.on) mirrorStop('改用 scrcpy 投屏')
-  mirrorLog('scrcpy 启动：' + r.data.args.join(' '))
+  mirrorLog('投屏启动：' + r.data.args.join(' '))
   if (state.tab !== 'mirror') switchTab('mirror')
   closeUtil()
   const ok = await scEmbedStart(r.data.pid)
-  toast(ok ? 'scrcpy 已投到本页' : 'scrcpy 已启动（未能嵌入，窗口独立显示）', ok ? 'success' : 'warn')
+  toast(ok ? '已开始投屏' : '投屏已启动（未能嵌入，窗口独立显示）', ok ? 'success' : 'warn')
+  return true
 }
 
 // ---- scrcpy 投屏帧率过低的提示：一次投屏只提示一次，别刷屏
@@ -5525,15 +5536,16 @@ function scSlowCheck() {
 }
 
 function bindMirror() {
-  $('#mvStart').addEventListener('click', mirrorStartMenu)
+  $('#mvStart').addEventListener('click', () => mirrorStartDirect())
   const warnClose = $('#mvWarnClose')
   if (warnClose) warnClose.addEventListener('click', () => hideMirrorWarn())
   $('#mvStop').addEventListener('click', async () => {
+    if (mirrorLaunching) return
     // 同一个「停止」管两种投屏：scrcpy 在跑就先停 scrcpy
     if (scEmbed.pid) {
       await api.scrcpy.stop()
       scEmbedStop()
-      mirrorLog('停止 scrcpy 投屏')
+      mirrorLog('停止投屏')
       return
     }
     mirrorStop('手动停止')
@@ -5550,10 +5562,40 @@ function bindMirror() {
       refreshMirrorStat()
     }
   })
-  $('#mvInterval').addEventListener('change', () => {
-    if (mirror.on) mirrorLog('帧间隔改为 ' + $('#mvInterval').value + 'ms')
+  const ivEl = $('#mvInterval')
+  if (ivEl) ivEl.addEventListener('change', () => {
+    if (mirror.on) mirrorLog('帧间隔改为 ' + ivEl.value + 'ms')
   })
-  $('#mvScale').addEventListener('change', applyMirrorScale)
+  const scEl = $('#mvScale')
+  if (scEl) scEl.addEventListener('change', applyMirrorScale)
+
+  // 画面大小：在投屏窗口范围内连续缩放（25%–100%，100% = 恰好适应窗口）
+  const zoomEl = $('#mvZoom')
+  if (zoomEl) {
+    try {
+      const saved = Number(localStorage.getItem('adbm.mirrorZoom'))
+      if (Number.isFinite(saved) && saved >= 25 && saved <= 100) mirrorView.zoom = Math.round(saved)
+    } catch {}
+    zoomEl.value = String(mirrorView.zoom)
+    const showZoom = () => {
+      const val = $('#mvZoomVal')
+      if (val) val.textContent = mirrorView.zoom + '%'
+    }
+    showZoom()
+    zoomEl.addEventListener('input', () => {
+      const v = Number(zoomEl.value)
+      mirrorView.zoom = Number.isFinite(v) ? Math.max(25, Math.min(100, Math.round(v))) : 100
+      showZoom()
+      try { localStorage.setItem('adbm.mirrorZoom', String(mirrorView.zoom)) } catch {}
+      // 原生内核：只缩放窗口内部的画面，投屏区域/窗口尺寸保持不变
+      if (scEmbed.pid && scEmbed.native) {
+        api.scrcpy.setZoom(mirrorView.zoom)
+      } else {
+        // 外部 scrcpy.exe 兼容窗口无法内部缩放，只能沿用缩小外层窗口的方式
+        scEmbedNudge()
+      }
+    })
+  }
 
   $('#mvShot').addEventListener('click', async () => {
     const d = requireOnline()
@@ -5755,6 +5797,7 @@ function scOptsHtml(o, info) {
       .map(([v, t]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${t}</option>`)
       .join('')}</select>`
   const rows = [
+    scRow('投屏方式', '顶部「投屏」按钮按这里的默认选择执行：原生 Rust 内核；或 scrcpy.exe 兼容模式（录制/全屏/带音频仍自动走兼容）', sel('scClient', [['native', '原生（默认）'], ['legacy', 'scrcpy 兼容']], o.client || 'native')),
     scRow('分辨率上限', '越大越清晰，也越吃带宽', sel('scMaxSize', [[720, '720p'], [1024, '1024p'], [1440, '1440p'], [1920, '1080p'], [0, '原始']], o.maxSize)),
     scRow('帧率上限', '默认 60；USB 才跟得上', sel('scMaxFps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [0, '不限']], o.maxFps)),
     scRow('码率', '无线投屏建议 4 Mbps 以下', sel('scBitRate', [[4000000, '4 Mbps'], [8000000, '8 Mbps'], [16000000, '16 Mbps'], [32000000, '32 Mbps']], o.bitRate)),
@@ -5853,6 +5896,7 @@ function scBind() {
     })
   }
   bind('#scMaxSize', 'maxSize', 'num')
+  bind('#scClient', 'client', 'str')
   bind('#scMaxFps', 'maxFps', 'num')
   bind('#scBitRate', 'bitRate', 'num')
   bind('#scNoAudio', 'noAudio', 'bool')
@@ -5929,7 +5973,7 @@ function scBind() {
     })
   }
   const start = $('#scStart')
-  if (start) start.addEventListener('click', () => scrcpyStartMirror())
+  if (start) start.addEventListener('click', () => mirrorStartDirect())
   const stop = $('#scStop')
   if (stop) {
     stop.addEventListener('click', async () => {
@@ -5953,14 +5997,31 @@ function mirrorOnShow() {
 // ------------------------------------------------ scrcpy 画面嵌进「投屏」页
 // scrcpy 只能用自绘窗口，这里让主进程把它的 HWND 变成主窗口的子窗口，再贴到 #mirrorStage 上。
 // 嵌入态下如果切页/开抽屉，就先把子窗口藏起来（子窗口永远盖在网页内容之上）。
-const scEmbed = { pid: 0, timer: null, shown: false, ticks: 0 }
+const scEmbed = { pid: 0, timer: null, shown: false, ticks: 0, native: false }
 
-function scEmbedStage() {
+function mirrorStageRect() {
   const stage = $('#mirrorStage')
   if (!stage) return null
   const r = stage.getBoundingClientRect()
   if (r.width < 60 || r.height < 60) return null
   return { x: r.left, y: r.top, w: r.width, h: r.height }
+}
+
+function scEmbedStage() {
+  const rect = mirrorStageRect()
+  if (!rect) return null
+  // 原生 Rust 内核：窗口/区域始终铺满整个舞台，画面大小缩放由内核在窗口内部完成。
+  if (scEmbed.native) return rect
+  // 兼容外部 scrcpy.exe：SDLRenderer 自绘无法内部缩放，只能沿用缩小外层窗口的旧方式。
+  const z = Math.max(25, Math.min(100, mirrorView.zoom || 100)) / 100
+  const w = Math.max(60, rect.w * z)
+  const h = Math.max(60, rect.h * z)
+  return {
+    x: rect.x + (rect.w - w) / 2,
+    y: rect.y + (rect.h - h) / 2,
+    w,
+    h
+  }
 }
 
 function scEmbedVisible() {
@@ -5992,11 +6053,12 @@ async function scEmbedSync() {
 async function scEmbedStart(pid) {
   scEmbed.pid = pid || 0
   scEmbed.shown = false
+  scEmbed.native = false
   scEmbed.ticks = 0
   if (scEmbed.timer) clearInterval(scEmbed.timer)
   mirrorUiSync()
   refreshMirrorStat()
-  const rect = scEmbedStage()
+  const rect = mirrorStageRect()
   if (!rect) return false
   const r = await api.scrcpy.embed({ rect })
   const ok = !!(r.ok && r.data && r.data.embedded)
@@ -6007,21 +6069,27 @@ async function scEmbedStart(pid) {
     refreshMirrorStat()
     return false
   }
-  if (ok) {
-    scEmbed.shown = true
-    // 布局会动（缩放、拖窗口、抽屉），800ms 跟一次位置；顺便看进程还在不在
-    scEmbed.timer = setInterval(async () => {
-      scEmbed.ticks++
-      if (scEmbed.ticks % 4 === 0) {
-        const run = await api.scrcpy.running()
-        if (!run.ok || !run.data) {
-          scEmbedStop()
-          return
-        }
-      }
-      scEmbedSync()
-    }, 800)
+  scEmbed.native = !!r.data.native
+  if (scEmbed.native) {
+    // 原生内核：窗口铺满整个舞台，画面缩放由内核在窗口内部完成
+    await api.scrcpy.setZoom(mirrorView.zoom)
+  } else if (mirrorView.zoom !== 100) {
+    // 兼容模式沿用缩小外层窗口的方式，首次嵌入后按当前缩放同步一次位置
+    await api.scrcpy.embedRect(scEmbedStage())
   }
+  scEmbed.shown = true
+  // 布局会动（拖窗口、抽屉），800ms 跟一次位置；顺便看进程还在不在
+  scEmbed.timer = setInterval(async () => {
+    scEmbed.ticks++
+    if (scEmbed.ticks % 4 === 0) {
+      const run = await api.scrcpy.running()
+      if (!run.ok || !run.data) {
+        scEmbedStop()
+        return
+      }
+    }
+    scEmbedSync()
+  }, 800)
   return ok
 }
 
@@ -6030,6 +6098,7 @@ function scEmbedStop() {
   scEmbed.timer = null
   scEmbed.pid = 0
   scEmbed.shown = false
+  scEmbed.native = false
   scStats.pid = 0
   scStats.fps = 0
   scStats.w = 0
@@ -6521,15 +6590,13 @@ async function emuLoad(opts = {}) {
 }
 
 // 模拟器刚起来时系统还在开机，screencap 可能连续失败；失败就隔一会儿再自动开一次
-function autoStartMirror(tries) {
+async function autoStartMirror(tries) {
   if (!tries) return
-  setTimeout(() => {
-    if (mirror.on || scEmbed.pid) return // 已经在用 scrcpy 投，就别再叠一层截图流
+  setTimeout(async () => {
+    if (mirror.on || scEmbed.pid || mirrorLaunching) return // 已经在投屏
     if (state.tab !== 'mirror' || !state.current) return
-    mirrorStart()
-    setTimeout(() => {
-      if (!mirror.on) autoStartMirror(tries - 1)
-    }, 9000)
+    const ok = await mirrorStartDirect()
+    if (!ok) setTimeout(() => autoStartMirror(tries - 1), 4000)
   }, 1200)
 }
 

@@ -28,6 +28,7 @@ pub struct App {
     pub tray_enabled: AtomicBool,
     pub hotkeys: Mutex<crate::hotkey::State>,
     pub embed: Mutex<Option<crate::embed::Host>>,
+    pub native: Mutex<Option<crate::native::NativeMirror>>,
     pub quitting: AtomicBool,
     #[allow(dead_code)]
     pub scrcpy_tick: AtomicU64,
@@ -52,6 +53,7 @@ impl App {
             tray_enabled: AtomicBool::new(tray_enabled),
             hotkeys: Mutex::new(crate::hotkey::State::default()),
             embed: Mutex::new(None),
+            native: Mutex::new(None),
             quitting: AtomicBool::new(false),
             scrcpy_tick: AtomicU64::new(0),
         })

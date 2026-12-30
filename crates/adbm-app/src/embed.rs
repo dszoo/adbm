@@ -242,8 +242,14 @@ pub fn hide(app: &Arc<App>) -> bool {
     with_host(app, |host| host.send("hide"))
 }
 
-/// 启动时预热：Add-Type 编译约 4~5 秒，放到后台先跑掉
+/// 启动时预热：Add-Type 编译约 4~5 秒，放到后台先跑掉。
+/// 默认使用 Rust 原生投屏时不需要拉起 PowerShell 助手，仅在 legacy 模式下预热。
 pub fn warm(app: &Arc<App>) {
+    let mode = app.store.setting("scrcpy_client");
+    let legacy = mode.as_str().map(|s| s == "legacy").unwrap_or(false);
+    if !legacy {
+        return;
+    }
     let a = app.clone();
     std::thread::spawn(move || {
         let _ = with_host(&a, |host| host.send("ping"));

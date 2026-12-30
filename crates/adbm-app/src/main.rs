@@ -8,6 +8,7 @@ mod dispatch;
 mod embed;
 mod host;
 mod hotkey;
+mod native;
 mod state;
 mod tray;
 

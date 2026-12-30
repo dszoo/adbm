@@ -280,6 +280,7 @@ window.api = {
     running: () => invoke('scrcpy:running'),
     embed: (payload) => invoke('scrcpy:embed', payload),
     embedRect: (rect, scale) => invoke('scrcpy:embedRect', rect, scale),
+    setZoom: (percent) => invoke('scrcpy:setZoom', percent),
     embedShow: () => invoke('scrcpy:embedShow'),
     embedHide: () => invoke('scrcpy:embedHide')
   },

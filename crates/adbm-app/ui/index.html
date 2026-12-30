@@ -476,26 +476,13 @@
             <!-- ---------- 投屏 ---------- -->
             <section class="pane" id="pane-mirror">
               <div class="toolbar wrap">
-                <button id="mvStart" class="btn primary">开始投屏</button>
+                <button id="mvStart" class="btn primary">投屏</button>
                 <button id="mvStop" class="btn ghost" disabled>停止</button>
                 <button id="mvShot" class="btn ghost">截一帧</button>
-                <span class="mv-opt" id="mvOptInterval">
-                  <span class="dim">间隔</span>
-                  <select id="mvInterval" class="input sm-input" style="width: 92px">
-                    <option value="150">150ms</option>
-                    <option value="300" selected>300ms</option>
-                    <option value="500">500ms</option>
-                    <option value="1000">1s</option>
-                  </select>
-                </span>
-                <span class="mv-opt" id="mvOptScale">
-                  <span class="dim">缩放</span>
-                  <select id="mvScale" class="input sm-input" style="width: 92px">
-                    <option value="fit" selected>适应窗口</option>
-                    <option value="50">50%</option>
-                    <option value="75">75%</option>
-                    <option value="100">原始</option>
-                  </select>
+                <span class="mv-zoom-wrap" id="mvOptZoom">
+                  <span class="dim">画面大小</span>
+                  <input type="range" id="mvZoom" class="mv-zoom" min="25" max="100" step="1" value="100" title="只在投屏区域内缩放画面，不改变投屏区域大小" />
+                  <span id="mvZoomVal" class="dim mono mv-zoom-val">100%</span>
                 </span>
                 <span id="mvStat" class="dim">未开始</span>
                 <span class="flex1"></span>
@@ -515,8 +502,8 @@
               <div class="mirror-body">
                 <div class="mirror-stage" id="mirrorStage">
                   <div class="mirror-empty" id="mirrorEmpty">
-                    点「开始投屏」把手机画面拉到这里<br />
-                    <span class="dim">截图流：USB 约 3–6 帧/秒，无线约 1–2 帧/秒；点击 / 拖动 / 滚轮可直接操作手机</span>
+                    点「投屏」把手机画面拉到这里<br />
+                    <span class="dim">默认使用原生 Rust scrcpy 内核；投屏后可用工具栏「画面大小」在窗口内自由缩放，点击 / 拖动 / 滚轮可直接操作手机</span>
                   </div>
                   <img id="mirrorImg" class="mirror-img hidden" alt="" />
                 </div>
@@ -544,7 +531,7 @@
                   </div>
                   <div class="ms-title">说明</div>
                   <div class="ms-tip">
-                    把 APK 拖到画面里会直接安装；滚轮 = 上下滑动。要高帧率 / 低延迟就用右上角 scrcpy 图标（可在里面下载或指定 scrcpy）。
+                    把 APK 拖到画面里会直接安装；滚轮 = 上下滑动。右上角按钮可选择原生 / scrcpy 兼容内核和投屏参数。
                   </div>
                   <div id="mvLog" class="ms-log"></div>
                 </aside>

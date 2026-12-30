@@ -4,9 +4,10 @@ version = 4
 
 [[package]]
 name = "adbm-app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "adbm-core",
+ "adbm-scrcpy",
  "base64 0.22.1",
  "chrono",
  "regex",
@@ -20,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "adbm-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -38,9 +39,16 @@ dependencies = [
 
 [[package]]
 name = "adbm-portable"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "winresource",
+]
+
+[[package]]
+name = "adbm-scrcpy"
+version = "2.1.0"
+dependencies = [
+ "libloading 0.8.9",
 ]
 
 [[package]]
