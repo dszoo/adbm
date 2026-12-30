@@ -1,6 +1,6 @@
 //! 单文件便携版启动器。
 //!
-//! 双击后：把内嵌载荷（ADB手机管家.exe + WebView2Loader.dll + resources\）解包到
+//! 双击后：把内嵌载荷（adbm.exe + WebView2Loader.dll + resources\）解包到
 //! `%LOCALAPPDATA%\ADB 手机管家\portable\<载荷哈希>\`（只解一次，载荷变了哈希就变、自动重解），
 //! 然后拉起里面的主程序并退出。旧哈希目录在拉起后尽力清理。
 
@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 const PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 const HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/hash.txt"));
 const MAGIC: &[u8; 8] = b"ADBMPORT";
-const INNER_EXE: &str = "ADB手机管家.exe";
+const INNER_EXE: &str = "adbm.exe";
 
 fn main() {
     if let Err(e) = run() {

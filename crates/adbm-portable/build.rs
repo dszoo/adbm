@@ -1,4 +1,4 @@
-//! 把 target\portable（ADB手机管家.exe + WebView2Loader.dll + resources\）打成一份不压缩的载荷
+//! 把 target\portable（adbm.exe + WebView2Loader.dll + resources\）打成一份不压缩的载荷
 //! 嵌进启动器 exe，运行时由 main.rs 解包到 %LOCALAPPDATA%\ADB 手机管家\portable\<hash>\。
 //!
 //! 载荷格式（全小端）：

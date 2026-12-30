@@ -90,13 +90,13 @@ function Build-App {
   return $exe
 }
 
-# 暂存目录 target\portable：ADB手机管家.exe + WebView2Loader.dll + resources\
+# 暂存目录 target\portable：adbm.exe + WebView2Loader.dll + resources\
 function New-Stage {
   $exe = Build-App -Release
   $stage = Join-Path $root 'target\portable'
   if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   New-Item -ItemType Directory -Path $stage | Out-Null
-  Copy-Item $exe (Join-Path $stage 'ADB手机管家.exe')
+  Copy-Item $exe (Join-Path $stage 'adbm.exe')
   Copy-Item (Join-Path $root 'resources') (Join-Path $stage 'resources') -Recurse
   # WebView2Loader.dll 必须跟 exe 放一起，否则在没有 WebView2 SDK 的机器上直接报「找不到 WebView2Loader.dll」
   $loader = Join-Path $root 'target\release\WebView2Loader.dll'
