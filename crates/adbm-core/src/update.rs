@@ -338,7 +338,9 @@ pub fn cancel() -> bool {
 pub fn install(file: &str) -> Result<bool, String> {
     let p = PathBuf::from(file);
     let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let ok_name = regex::Regex::new(r"(?i)^(?:adbm-setup-|ADBManager-).+\.exe$").unwrap().is_match(&name);
+    let lower = name.to_ascii_lowercase();
+    let ok_name = (lower.starts_with("adbm-") && lower.ends_with("-setup.exe"))
+        || regex::Regex::new(r"(?i)^(?:adbm-setup-|ADBManager-).+\.exe$").unwrap().is_match(&name);
     if !ok_name {
         return Err("只能安装从本页下载的安装包".into());
     }

@@ -92,9 +92,9 @@
 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
-| `adbm-setup-<版本>.exe` | 约 13 MB | 安装版：一路下一步，生成开始菜单与桌面快捷方式，可在应用内一键更新 |
-| `adbm-portable-<版本>.exe` | 约 41 MB | **单文件便携版**：只有这一个 exe，双击即用、无需解压；首次启动会把内置资源解到 `%LOCALAPPDATA%\ADB 手机管家\portable\`（约 1 秒，之后秒开） |
-| `adbm-portable-<版本>.zip` | 约 18 MB | 免安装 zip：解压后运行其中的 `adbm.exe` |
+| `adbm-<版本>-setup.exe` | 约 13 MB | 安装版：一路下一步，生成开始菜单与桌面快捷方式，可在应用内一键更新 |
+| `adbm-<版本>-portable.exe` | 约 41 MB | **单文件便携版**：只有这一个 exe，双击即用、无需解压；首次启动会把内置资源解到 `%LOCALAPPDATA%\ADB 手机管家\portable\`（约 1 秒，之后秒开） |
+| `adbm-<版本>-portable.zip` | 约 18 MB | 免安装 zip：解压后运行其中的 `adbm.exe` |
 
 **系统要求**：Windows 10 / 11（x64），已安装 WebView2 运行时（Win11 自带，Win10 通常随 Edge 已带）。
 
@@ -145,7 +145,7 @@
 
 > `build.ps1` 需保存为 UTF-8 带 BOM（Windows PowerShell 5.1 才能正确解析其中的中文）。
 
-产物位于 `target\`：`adbm-setup-<版本>.exe`、`adbm-portable-<版本>.zip`、`adbm-portable-<版本>.exe`。
+产物位于 `target\`：`adbm-<版本>-setup.exe`、`adbm-<版本>-portable.zip`、`adbm-<版本>-portable.exe`。
 
 ## 技术架构
 

@@ -12,9 +12,9 @@
 # 系统 ANSI 代码页解码，中文全变乱码、引号被吃掉直接报「表达式或语句中包含意外的标记」。
 #
 # 产物命名（ASCII，版本号取自 tauri.conf.json）：
-#   target\adbm-setup-<ver>.exe        安装包
-#   target\adbm-portable-<ver>.zip     免安装 zip
-#   target\adbm-portable-<ver>.exe     单文件便携版
+#   target\adbm-<ver>-setup.exe        安装包
+#   target\adbm-<ver>-portable.zip     免安装 zip
+#   target\adbm-<ver>-portable.exe     单文件便携版
 
 param(
   [ValidateSet('', 'debug', 'release', 'check')]
@@ -132,7 +132,7 @@ function Build-Setup {
   $nsis = Get-ChildItem (Join-Path $root 'target\release\bundle\nsis') -Filter '*.exe' -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if (-not $nsis) { Write-Host "[warn] 没找到 NSIS 输出" -ForegroundColor Yellow; return }
-  $setupOut = Join-Path $root "target\adbm-setup-$ver.exe"
+  $setupOut = Join-Path $root "target\adbm-$ver-setup.exe"
   Copy-Item $nsis.FullName $setupOut -Force
   $setupSize = [math]::Round((Get-Item $setupOut).Length / 1MB, 1)
   Write-Host "安装包：$setupOut（$setupSize MB）" -ForegroundColor Green
@@ -140,7 +140,7 @@ function Build-Setup {
 
 function Build-PortableZip {
   $stage = New-Stage
-  $zipPath = Join-Path $root "target\adbm-portable-$ver.zip"
+  $zipPath = Join-Path $root "target\adbm-$ver-portable.zip"
   if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
   Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath
   $zipSize = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
@@ -159,7 +159,7 @@ function Build-PortableExe {
   }
   $single = Join-Path $root 'target\release\adbm-portable.exe'
   if (-not (Test-Path $single)) { throw "编译完成但没找到 $single" }
-  $singleOut = Join-Path $root "target\adbm-portable-$ver.exe"
+  $singleOut = Join-Path $root "target\adbm-$ver-portable.exe"
   Copy-Item $single $singleOut -Force
   $singleSize = [math]::Round((Get-Item $singleOut).Length / 1MB, 1)
   Write-Host "单文件便携版：$singleOut（$singleSize MB）" -ForegroundColor Green
@@ -175,7 +175,7 @@ function Build-All {
 function Show-Artifacts {
   Write-Host "`n当前产物（target\）：" -ForegroundColor Cyan
   $found = $false
-  foreach ($name in @("adbm-setup-$ver.exe", "adbm-portable-$ver.zip", "adbm-portable-$ver.exe")) {
+  foreach ($name in @("adbm-$ver-setup.exe", "adbm-$ver-portable.zip", "adbm-$ver-portable.exe")) {
     $p = Join-Path $root "target\$name"
     if (Test-Path $p) {
       $found = $true
@@ -222,9 +222,9 @@ while ($true) {
   Write-Host "  1  类型检查（cargo check，不产二进制）"
   Write-Host "  2  编译 Debug 主程序（target\debug\adbm-app.exe）"
   Write-Host "  3  编译 Release 主程序（增量，未改动时很快）"
-  Write-Host "  4  打包安装包     → adbm-setup-$ver.exe"
-  Write-Host "  5  打包免安装 zip → adbm-portable-$ver.zip"
-  Write-Host "  6  打包单文件便携版 → adbm-portable-$ver.exe"
+  Write-Host "  4  打包安装包     → adbm-$ver-setup.exe"
+  Write-Host "  5  打包免安装 zip → adbm-$ver-portable.zip"
+  Write-Host "  6  打包单文件便携版 → adbm-$ver-portable.exe"
   Write-Host "  7  全部打包（主程序 + 安装包 + zip + 单文件便携版）"
   Write-Host "  8  查看当前产物"
   Write-Host "  0  退出"

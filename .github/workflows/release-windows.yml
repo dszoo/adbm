@@ -42,27 +42,34 @@ jobs:
           Copy-Item "target/release/adbm-app.exe" "$stage/adbm.exe"
           Copy-Item "target/release/WebView2Loader.dll" "$stage/WebView2Loader.dll"
           Copy-Item "resources" "$stage/resources" -Recurse
-          Compress-Archive -Path "$stage/*" -DestinationPath "target/adbm-portable-$ver.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath "target/adbm-$ver-portable.zip"
           $env:ADBM_PORTABLE_STAGE = (Resolve-Path $stage).Path
           cargo build -p adbm-portable --release
-          Copy-Item "target/release/adbm-portable.exe" "target/adbm-portable-$ver.exe"
+          Copy-Item "target/release/adbm-portable.exe" "target/adbm-$ver-portable.exe"
           Get-ChildItem "target/release/bundle/nsis/*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
-            Copy-Item -Destination "target/adbm-setup-$ver.exe"
-          # 兼容旧版（<= v2.0.0）自动更新按 setup.exe / portable.exe 后缀匹配资产的逻辑
-          Copy-Item "target/adbm-setup-$ver.exe" "target/ADBManager-Setup.exe"
-          Copy-Item "target/adbm-portable-$ver.exe" "target/ADBManager-Portable.exe"
+            Copy-Item -Destination "target/adbm-$ver-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
           name: adbm-windows
           path: |
-            target/adbm-setup-*.exe
-            target/adbm-portable-*.zip
-            target/adbm-portable-*.exe
-            target/ADBManager-Setup.exe
-            target/ADBManager-Portable.exe
+            target/adbm-*-setup.exe
+            target/adbm-*-portable.zip
+            target/adbm-*-portable.exe
           if-no-files-found: warn
           retention-days: 30
+
+      - name: 清理同 tag 旧发布（确保只保留当前三类产物）
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete $tag --yes
+          }
 
       - name: 发布 Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -70,8 +77,6 @@ jobs:
         with:
           draft: false
           files: |
-            target/adbm-setup-*.exe
-            target/adbm-portable-*.zip
-            target/adbm-portable-*.exe
-            target/ADBManager-Setup.exe
-            target/ADBManager-Portable.exe
+            target/adbm-*-setup.exe
+            target/adbm-*-portable.zip
+            target/adbm-*-portable.exe
