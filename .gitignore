@@ -28,6 +28,6 @@ desktop.ini
 crates/adbm-app/gen/schemas/
 
 # 本地工作台数据.workbuddy/
-
+.workbuddy
 
 /dist/
