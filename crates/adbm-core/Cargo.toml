@@ -1,6 +1,6 @@
 [package]
 name = "adbm-core"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "ADB 手机管家的纯 Rust 逻辑层：adb 调用、解析、配置、模拟器、scrcpy、更新"
 license = "MIT"

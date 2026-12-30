@@ -48,6 +48,9 @@ jobs:
           Copy-Item "target/release/adbm-portable.exe" "target/adbm-portable-$ver.exe"
           Get-ChildItem "target/release/bundle/nsis/*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
             Copy-Item -Destination "target/adbm-setup-$ver.exe"
+          # 兼容旧版（<= v2.0.0）自动更新按 setup.exe / portable.exe 后缀匹配资产的逻辑
+          Copy-Item "target/adbm-setup-$ver.exe" "target/ADBManager-Setup.exe"
+          Copy-Item "target/adbm-portable-$ver.exe" "target/ADBManager-Portable.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -56,6 +59,8 @@ jobs:
             target/adbm-setup-*.exe
             target/adbm-portable-*.zip
             target/adbm-portable-*.exe
+            target/ADBManager-Setup.exe
+            target/ADBManager-Portable.exe
           if-no-files-found: warn
           retention-days: 30
 
@@ -68,3 +73,5 @@ jobs:
             target/adbm-setup-*.exe
             target/adbm-portable-*.zip
             target/adbm-portable-*.exe
+            target/ADBManager-Setup.exe
+            target/ADBManager-Portable.exe

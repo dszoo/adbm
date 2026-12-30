@@ -113,6 +113,20 @@ fn get_json_mirror(raw: &str) -> Result<Value, String> {
     Err(format!("连不上 GitHub（已试过直连和内置加速）：{}", last))
 }
 
+fn asset_kind(name: &str) -> Option<&'static str> {
+    let n = name.to_ascii_lowercase();
+    if !n.ends_with(".exe") {
+        return None;
+    }
+    if n.contains("portable") {
+        Some("portable")
+    } else if n.contains("setup") {
+        Some("setup")
+    } else {
+        None
+    }
+}
+
 fn asset_info(a: &Value) -> AssetInfo {
     AssetInfo {
         name: a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -144,8 +158,8 @@ pub fn check(current: &str) -> Result<UpdateInfo, String> {
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().map(asset_info).collect())
         .unwrap_or_default();
-    let setup = assets.iter().find(|a| a.name.to_lowercase().ends_with("setup.exe")).cloned();
-    let portable = assets.iter().find(|a| a.name.to_lowercase().ends_with("portable.exe")).cloned();
+    let setup = assets.iter().find(|a| asset_kind(&a.name) == Some("setup")).cloned();
+    let portable = assets.iter().find(|a| asset_kind(&a.name) == Some("portable")).cloned();
     let primary = if mode == "portable" { portable.clone() } else { setup.clone() };
     Ok(UpdateInfo {
         repo: REPO.into(),
@@ -324,7 +338,7 @@ pub fn cancel() -> bool {
 pub fn install(file: &str) -> Result<bool, String> {
     let p = PathBuf::from(file);
     let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let ok_name = regex::Regex::new(r"(?i)^ADBManager-.+\.exe$").unwrap().is_match(&name);
+    let ok_name = regex::Regex::new(r"(?i)^(?:adbm-setup-|ADBManager-).+\.exe$").unwrap().is_match(&name);
     if !ok_name {
         return Err("只能安装从本页下载的安装包".into());
     }

@@ -1,6 +1,6 @@
 [package]
 name = "adbm-portable"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "ADB 手机管家 · 单文件便携版启动器（内嵌主程序 + WebView2Loader.dll + resources，首次启动自解压到 LocalAppData）"
 license = "MIT"

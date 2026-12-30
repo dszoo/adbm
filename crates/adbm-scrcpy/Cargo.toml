@@ -1,6 +1,6 @@
 [package]
 name = "adbm-scrcpy"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "ADBM 原生 scrcpy 客户端核心：协议、会话、解码与控制消息"
 license = "MIT"

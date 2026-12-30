@@ -1,6 +1,6 @@
 [package]
 name = "adbm-app"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 description = "ADB 手机管家 · Tauri 2 外壳（Rust 后端 + 原 HTML/JS 前端）"
 license = "MIT"
